@@ -128,7 +128,7 @@ struct DualSimplexOptions {
     // HiGHS, a near-optimal start still begins on DSE. On by default (#775:
     // on #471's seven sequences, the same pivots on the default warm path
     // but for planar150's carried fallback, -0.7% there; with warm_box_phase1
-    // and keep_basis_on_row_removal, 57.3 s to 50.0 s). mip() has it off.
+    // and #519's kept bases, 57.3 s to 50.0 s). mip() has it off.
     bool auto_dse_each_solve = true;
 
     // DSE weight initialization.
@@ -282,19 +282,9 @@ struct DualSimplexOptions {
     // (#609). The CLI's --dual-lu-dense-switch D.
     Real lu_dense_switch_density = 0.7;
     // Singleton pre-pass of the factorization (SparseLU::setSingletonPrepass,
-    // #556): peel column and row singletons before the Markowitz structures
+    // #556): peel row and column singletons before the Markowitz structures
     // are built. On by default (#609); the CLI's --dual-lu-prepass off.
     bool lu_singleton_prepass = true;
-    // Peel its row singletons before its column singletons
-    // (SparseLU::setRowSingletonsFirst, #852): shorter Forrest-Tomlin row etas.
-    // On by default.
-    bool lu_row_singletons_first = true;
-    // A basis that factors singular goes back to the basis of the last
-    // factorization that succeeded, and the LU takes half the updates it had
-    // until the next one succeeds, as HiGHS's HEkk::getNonsingularInverse
-    // does (#860). Off: a crash basis, which starts the pass over; it stays
-    // the fallback. On by default (#860).
-    bool singular_backtrack = true;
     // The factorization's pivot search on bases of dimension 500 and up is
     // HiGHS's thresholded row and column search, other pivots
     // (SparseLU::setThresholdPivotSearch, #577). On by default (#609); the
@@ -305,14 +295,6 @@ struct DualSimplexOptions {
     // (SparseLU::setLogicalFirst, #582). Needs the singleton
     // pre-pass. On by default (#609); the CLI's --dual-lu-logical-first off.
     bool lu_logical_first = true;
-    // BTRAN's L^-T stage scatters over a row-wise copy of L, as HiGHS's does,
-    // instead of taking each reached step's dot product
-    // (SparseLU::setLTransposeByRow, #842). On by default.
-    bool lu_ltranspose_by_row = true;
-    // Entries of at most this magnitude are zero in the FTRAN and BTRAN
-    // solves (SparseLU::setSolveDropTolerance, #842). The default is HiGHS's
-    // 1e-14; 0 keeps every nonzero.
-    Real lu_solve_drop_tolerance = 1e-14;
     // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its
@@ -508,41 +490,26 @@ struct DualSimplexOptions {
     Int dual_perturbation_stall_pivots = 64;
     Real dual_perturbation_magnitude = 1e-8;
 
-    // Stall-triggered primal bound perturbation (deterministic): after
-    // bound_perturbation_stall_pivots degenerate pivots in a row every box
-    // shrinks to (lb + eps, ub - eps) until a non-degenerate pivot. Off by
-    // default since #843. A primal phase's degenerate basics sit on their bounds, so shrinking the
-    // box makes them infeasible and sends the solve back to the dual phase:
-    // on satellites2-40's root LP with presolve's aggregator about 9800 rows
-    // at once, and the objective from -29.9997, the optimum being -30, to
-    // -1196. A stalled primal phase has primal_stall_perturbation_pivots,
-    // which widens the box instead.
-    bool enable_bound_perturbation = false;
+    // Stall-triggered outward perturbation of the primal bounds (#426), after
+    // SoPlex and Bach, Black, Huiberts, Kafer, arXiv:2510.21613. Off by
+    // default. A stall widens the box with the a priori perturbation's shape
+    // (see enable_primal_bound_perturbation, sized by
+    // primal_bound_perturbation_base), keeps it until the apparent optimum and
+    // removes it through the clean-up. The stall is counted the SoPlex way:
+    // one up per degenerate pivot, halved by a non-degenerate one (not reset
+    // by it or by a refactor; it starts again from zero when the perturbation
+    // comes off at an optimum). The perturbation comes on when the count
+    // reaches bound_perturbation_stall_pivots, at most
+    // bound_perturbation_max_activations times, and grows by
+    // bound_perturbation_expand_factor each time the count gains that many
+    // again, up to bound_perturbation_max_level. The box never shrinks: a
+    // primal phase's degenerate basics sit on their bounds, so that would make
+    // them infeasible and send the solve back to the dual phase (#843).
+    bool bound_perturbation_outward = false;
     Int bound_perturbation_stall_pivots = 512;
-    Real bound_perturbation_magnitude = 1e-8;
     Int bound_perturbation_max_activations = 4;
-
-    // Expanding perturbation: start at initial_scale * base, escalate by
-    // expand_factor each time degeneracy persists, up to max_level levels.
-    Real bound_perturbation_initial_scale = 0.1;
     Real bound_perturbation_expand_factor = 10.0;
     Int bound_perturbation_max_level = 3;
-
-    // Outward mode of the stall-triggered perturbation (#426), after SoPlex
-    // and Bach, Black, Huiberts, Kafer, arXiv:2510.21613. Off by default.
-    // Instead of shrinking the box (lb + eps, ub - eps) and coming off at the
-    // first non-degenerate pivot, a stall widens it with the a priori
-    // perturbation's shape (see enable_primal_bound_perturbation, sized by
-    // primal_bound_perturbation_base), keeps it until the apparent optimum
-    // and removes it through the same cleanup. The stall is counted the
-    // SoPlex way: one up per degenerate pivot, halved by a non-degenerate one
-    // (not reset by it or by a refactor; it starts again from zero when the
-    // perturbation comes off at an optimum). The perturbation comes on
-    // when the count reaches bound_perturbation_stall_pivots and escalates
-    // each time it gains that many again; bound_perturbation_max_activations
-    // and bound_perturbation_max_level bound it as in the inward mode, and
-    // it needs enable_bound_perturbation.
-    bool bound_perturbation_outward = false;
 
     // Cleanup phase: bounded iterations to resolve infeasibilities after
     // removing perturbation at optimality. A cleanup that runs out of them is
@@ -628,11 +595,10 @@ struct DualSimplexOptions {
     // The same outward perturbation, put on by a stalled primal phase
     // (#546): once that phase's own decaying count (counted as in the
     // outward mode above, over its pivots only) reaches this many, at most
-    // once per call, replacing an inward perturbation that is on (an outward
-    // one already on, from the outward stall mode, is left as it is). 0 turns
-    // it off. On the 22-LP Netlib panel no LP's count passes 2048 under either
-    // update scheme, while cycle's grows past 65536 (#546), so 4096 leaves
-    // every LP that does not stall on its own path.
+    // once per call; one already on, from the outward stall mode, is left as
+    // it is. 0 turns it off. On the 22-LP Netlib panel no LP's count passes
+    // 2048 under either update scheme, while cycle's grows past 65536 (#546),
+    // so 4096 leaves every LP that does not stall on its own path.
     Int primal_stall_perturbation_pivots = 4096;
 
     // Stall-triggered deterministic restart/re-crash.
@@ -713,31 +679,6 @@ struct DualSimplexOptions {
     // retain_dse_weights and DseFallbackRule::HiGHS (#666); mip() has it
     // off.
     bool dse_exact_pivot_weight = true;
-
-    // removeRows keeps the basis by first pivoting each deleted row's
-    // nonbasic logical into it (#519). Without this, the basis is kept only
-    // when every deleted row's basis position goes with that row; after
-    // pivots, a deleted row's logical usually sits basic elsewhere, and the
-    // next solve starts cold. On by default (#776): on the CommaLAB
-    // recordings (#471) with #774's and #775's defaults, a paired,
-    // interleaved smoke took the seven sequences from 37.1 s to 36.3 s
-    // (geomean 0.944), fewer iterations on six of them and +1.4% on grid9.
-    bool keep_basis_on_row_removal = true;
-
-    // removeCols keeps the basis by swapping each deleted basic column for a
-    // nonbasic variable. By default that is the logical with the largest
-    // entry of the column's row of B^-1, whatever it does to the reduced
-    // costs: on the CommaLAB recordings (#471) it left about 11k dual
-    // infeasibilities per round on grid9 (#784). With this, a two-sided dual
-    // ratio test (Harris, with a relative |alpha| floor) along that row picks
-    // the variable, structural or logical, whose pivot keeps every dual
-    // feasible reduced cost feasible; the deleted column's own sign does not
-    // bind, as it leaves the model. The old rule remains when no candidate
-    // passes the floor. On by default (#785): on those recordings it takes
-    // the repairs' added infeasibilities to 0, and a paired, interleaved
-    // smoke took the seven sequences from 348.6k iterations to 330.8k
-    // (grid9 -12%, at most +1.1% on three) and 45.7 s to 42.6 s.
-    bool column_removal_dual_ratio = true;
 
     // Hold a warm Optimal whose point holds in the model's units
     // (primalHoldsUnscaled()) to what a cold one is held to (#645): solve()'s
@@ -876,7 +817,7 @@ public:
                  std::span<const Real> values, std::span<const Real> lower,
                  std::span<const Real> upper) override;
     /// Remove rows, keeping the basis when every remaining basic variable
-    /// survives the removal. With keep_basis_on_row_removal, each deleted
+    /// survives the removal. Each deleted
     /// row's logical is first pivoted into the basis (on the largest entry of
     /// B^{-1} of its column, one Forrest-Tomlin update each), so the basis
     /// survives whenever it can be factorized; the variable that leaves goes
@@ -899,10 +840,11 @@ public:
                  std::span<const Real> lower, std::span<const Real> upper) override;
     /// See LpSolver::removeCols(). Each removed basic column is swapped, one
     /// Forrest-Tomlin update at a time, so the basis stays nonsingular: for
-    /// the variable a dual ratio test along its basis row of B^{-1} picks
-    /// (column_removal_dual_ratio), else for the logical of a row on which
-    /// that row is largest. When
-    /// the current basis cannot be factorized there is no basis afterwards,
+    /// the nonbasic variable, structural or logical, that a two-sided dual
+    /// ratio test along its basis row of B^{-1} picks, so that every dual
+    /// feasible reduced cost stays feasible; when no candidate passes the
+    /// test's pivot floor, for the logical of a row on which that row is
+    /// largest. When the current basis cannot be factorized there is no basis afterwards,
     /// as after removeRows().
     ///
     /// Postcondition: re-solve before reading a solution.
@@ -1341,7 +1283,7 @@ public:
         // test on a dual-infeasible basis; no BFRT group; the primal ray
         // guard on updated factors; a singular basis replaced by a crash
         // basis; or by the basis of the last factorization that succeeded
-        // (singular_backtrack).
+        // (singular_backtrack), as HiGHS's HEkk::getNonsingularInverse does.
         Int growth = 0;
         Int ft_unstable = 0;
         Int pivot_rejected = 0;
@@ -1443,8 +1385,8 @@ private:
     /// Bring augmented_ up to date with matrix_. False at the deadline.
     [[nodiscard]] bool buildBasisMatrixSource(const Deadline& deadline = {});
     /// Swap each basic column in @p cols for a nonbasic variable (removeCols):
-    /// the one removalRatioEntering picks under column_removal_dual_ratio,
-    /// else, as also when it picks none, a row's logical.
+    /// the one removalRatioEntering picks, or a row's logical when it picks
+    /// none.
     /// False, with the basis unchanged in meaning, when it cannot be done.
     bool swapOutBasicColumns(std::span<const Index> cols);
     /// The pivot row rho^T [A | -I] of a column removal, on the variables in
@@ -1454,14 +1396,14 @@ private:
         std::vector<char> listed;
         std::vector<Index> touched;
     };
-    /// column_removal_dual_ratio's choice for the basis position whose row
+    /// The dual ratio test's choice for the basis position whose row
     /// of B^-1 is @p rho: the nonbasic variable, outside @p gone, whose pivot
     /// keeps the feasible entries of @p d (reduced costs of the current
     /// basis) feasible, or -1. Fills @p row, which must be clear on entry.
     Index removalRatioEntering(std::span<const Real> rho, std::span<const char> gone,
                                std::span<const Real> d, RemovalRow& row) const;
     /// Pivot the logical of each row with @p row_map entry -1 into the basis
-    /// (removeRows with keep_basis_on_row_removal), on the model before the
+    /// (removeRows), on the model before the
     /// removal. False when the basis cannot be factorized or a pivot is too
     /// small; the basis is then to be dropped.
     bool pivotInRemovedRowLogicals(std::span<const Index> row_map);
@@ -1552,7 +1494,6 @@ private:
     // Replace an uncertified verdict by `status`, a non-verdict, keeping the
     // point and the basis (#249).
     LpResult withdrawVerdict(LpResult res, Status status);
-    void unscaleResults();
 
     // Record the Farkas ray proven by basis position `row` (rho = B^{-T} e_row,
     // internal scaled space): sigma = +1 when the basic variable sits below
@@ -1867,13 +1808,12 @@ private:
 
     // Deterministic work counter.
     WorkUnits work_;
+    // An outward perturbation of the bounds is on (the a priori one, #425, or
+    // a stall-triggered one, #426 and #546): negative entries in the
+    // perturbation arrays, kept until an optimum.
     bool bound_perturb_active_ = false;
     Int bound_perturb_activations_ = 0;
-    Int bound_perturb_level_ = 0;  // current escalation level (0 = initial)
-    // The active bound perturbation is an outward one (the a priori one,
-    // #425, or the stall-triggered one in outward mode, #426): negative
-    // entries in the perturbation arrays, kept until an optimum.
-    bool bound_perturb_outward_ = false;
+    Int bound_perturb_level_ = 0;   // current escalation level (0 = initial)
     Int bfrt_high_flip_iters_ = 0;  // consecutive iterations with high flip count
     // Adaptive Harris (#159) numerical-incident tracking, reset each solve().
     AdaptiveHarrisStats adaptive_harris_stats_{};

@@ -1155,11 +1155,9 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     opts.enable_dual_perturbation = false;
     opts.dual_perturbation_stall_pivots = 16;
     opts.dual_perturbation_magnitude = 5e-8;
-    opts.enable_bound_perturbation = true;
+    opts.bound_perturbation_outward = true;
     opts.bound_perturbation_stall_pivots = 64;
-    opts.bound_perturbation_magnitude = 1e-6;
     opts.bound_perturbation_max_activations = 3;
-    opts.bound_perturbation_initial_scale = 0.05;
     opts.bound_perturbation_expand_factor = 5.0;
     opts.bound_perturbation_max_level = 4;
     opts.bound_perturbation_cleanup_iter_limit = 200;
@@ -1200,11 +1198,9 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     CHECK_FALSE(applied.enable_dual_perturbation);
     CHECK(applied.dual_perturbation_stall_pivots == 16);
     CHECK(applied.dual_perturbation_magnitude == 5e-8);
-    CHECK(applied.enable_bound_perturbation);
+    CHECK(applied.bound_perturbation_outward);
     CHECK(applied.bound_perturbation_stall_pivots == 64);
-    CHECK(applied.bound_perturbation_magnitude == 1e-6);
     CHECK(applied.bound_perturbation_max_activations == 3);
-    CHECK(applied.bound_perturbation_initial_scale == 0.05);
     CHECK(applied.bound_perturbation_expand_factor == 5.0);
     CHECK(applied.bound_perturbation_max_level == 4);
     CHECK(applied.bound_perturbation_cleanup_iter_limit == 200);
@@ -1510,19 +1506,19 @@ LpProblem chainLp() {
 }  // namespace
 
 TEST_CASE("Regression #298: an optimum reached under bound perturbation is a vertex",
-          "[dual_simplex][regression]") {
-    // With the stall threshold at one pivot the perturbation comes on at
-    // once on chainLp()'s degenerate start, and pivots park leaving slacks on
-    // the shrunken bounds. At the optimum every row is tight: each nonbasic
-    // slack must be back on its true bound, so the rows hold with equality.
-    // It used to keep a slack at ub - eps, a feasible point that is no vertex.
-    constexpr Index n = kChainCols;
+          "[dual_simplex][regression][degeneracy]") {
+    // With the stall threshold at one pivot the outward perturbation (#426)
+    // comes on at once on chainLp()'s degenerate start, and pivots park leaving
+    // slacks on the widened bounds. It stays on until the optimum, so it is
+    // switched on once. There every row is tight: each nonbasic slack must be
+    // back on its true bound, so the rows hold with equality. A slack used to
+    // stay on its perturbed bound.
     const LpProblem lp = chainLp();
     DualSimplexSolver solver;
     DualSimplexOptions opts = mipx::test::plainDualOptions();
-    opts.enable_bound_perturbation = true;
+    opts.bound_perturbation_outward = true;
     opts.bound_perturbation_stall_pivots = 1;
-    opts.bound_perturbation_magnitude = 1e-3;
+    opts.primal_bound_perturbation_base = 1e-3;
     solver.setOptions(opts);
     solver.setVerbose(false);
     solver.load(lp);
@@ -1531,56 +1527,19 @@ TEST_CASE("Regression #298: an optimum reached under bound perturbation is a ver
     REQUIRE(result.status == Status::Optimal);
     CHECK_THAT(result.objective, WithinAbs(-10.5, 1e-12));
     const auto x = solver.getPrimalValues();
-    REQUIRE(x.size() == static_cast<std::size_t>(n));
-    for (Index j = 0; j < n; ++j) {
+    REQUIRE(x.size() == static_cast<std::size_t>(kChainCols));
+    for (Index j = 0; j < kChainCols; ++j) {
         INFO("column " << j);
         CHECK_THAT(x[j], WithinAbs(0.5, 1e-12));
     }
 
-    // The degeneracy counters see the same solve (#422): it starts with a
-    // degenerate primal pivot, the perturbation comes on, and dual pivots
-    // repair the primal infeasibility its removal leaves.
+    // The degeneracy counters see the same solve (#422).
     const auto& stats = solver.getDegeneracyStats();
     CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations == result.iterations);
-    CHECK(stats.dual_pivots >= 1);
     CHECK(stats.primal_degenerate_pivots >= 1);
     CHECK(stats.max_degenerate_streak >= 1);
-    CHECK(stats.bound_perturbation_activations >= 1);
-}
-
-// The inward perturbation throws a primal phase out (#843). chainLp()'s slack
-// basis is primal feasible, so without it the solve is primal pivots only; at
-// a stall threshold of one the first degenerate pivot shrinks the box, the
-// basics on their bounds become infeasible and dual pivots must repair them.
-// It is off by default.
-TEST_CASE("DualSimplex: the inward stall perturbation sends a primal phase back to the dual",
-          "[dual_simplex][degeneracy]") {
-    CHECK_FALSE(DualSimplexOptions{}.enable_bound_perturbation);
-
-    const LpProblem lp = chainLp();
-    auto solveWith = [&](bool inward) {
-        DualSimplexSolver solver;
-        // Without box phase 1, which would take the primal phase's place.
-        DualSimplexOptions opts = mipx::test::plainDualOptions();
-        opts.enable_cost_perturbation = false;
-        opts.enable_bound_perturbation = inward;
-        opts.bound_perturbation_stall_pivots = 1;
-        opts.bound_perturbation_magnitude = 1e-3;
-        solver.setOptions(opts);
-        solver.setVerbose(false);
-        solver.load(lp);
-        const auto result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK_THAT(result.objective, WithinAbs(-10.5, 1e-9));
-        return solver.getDegeneracyStats();
-    };
-    const auto off = solveWith(false);
-    CHECK(off.bound_perturbation_activations == 0);
-    CHECK(off.primal_degenerate_pivots >= 1);
-    CHECK(off.dual_pivots == 0);
-    const auto on = solveWith(true);
-    CHECK(on.bound_perturbation_activations >= 1);
-    CHECK(on.dual_pivots >= 1);
+    CHECK(stats.bound_perturbation_activations == 1);
+    CHECK(stats.primal_bound_perturbation_activations == 0);
 }
 
 // The a priori outward bound perturbation (#425) on Beale's cycling example:
@@ -1611,7 +1570,6 @@ TEST_CASE("DualSimplex: outward bound perturbation solves Beale's cycling LP",
     auto solveWith = [&](bool outward) {
         DualSimplexSolver solver;
         DualSimplexOptions opts = mipx::test::plainDualOptions();
-        opts.enable_bound_perturbation = false;
         opts.enable_cost_perturbation = false;
         opts.enable_primal_bound_perturbation = outward;
         solver.setOptions(opts);
@@ -1642,12 +1600,11 @@ TEST_CASE("DualSimplex: outward bound perturbation solves Beale's cycling LP",
     CHECK(solveWith(true) == 1);
 }
 
-// The stall-triggered perturbation's outward mode (#426) on Beale's cycling
-// example, with the stall threshold at one degenerate pivot: the first
-// degenerate primal pivot switches it on, it widens the box and stays on
-// until the optimum, where it comes off and the solution is a vertex of the
-// unperturbed LP. The a priori perturbation (#425) and the cost
-// perturbation are off, so only the stall path acts.
+// The stall-triggered perturbation (#426) on Beale's cycling example, with the stall threshold at
+// one degenerate pivot: the first degenerate primal pivot switches it on, it widens the box and
+// stays on until the optimum, where it comes off and the solution is a vertex of the unperturbed
+// LP. The a priori perturbation (#425) and the cost perturbation are off, so only the stall path
+// acts.
 TEST_CASE("DualSimplex: outward stall perturbation solves Beale's cycling LP",
           "[dual_simplex][degeneracy]") {
     LpProblem lp;
@@ -1668,7 +1625,6 @@ TEST_CASE("DualSimplex: outward stall perturbation solves Beale's cycling LP",
         DualSimplexSolver solver;
         DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_cost_perturbation = false;
-        opts.enable_bound_perturbation = true;
         opts.bound_perturbation_outward = outward;
         opts.bound_perturbation_stall_pivots = 1;
         solver.setOptions(opts);
@@ -1689,9 +1645,9 @@ TEST_CASE("DualSimplex: outward stall perturbation solves Beale's cycling LP",
         CHECK(stats.cleanup_budget_rejected == 0);
         return stats;
     };
-    // Off by default: the option alone switches the mode.
+    // Off by default: the option alone switches it on.
     CHECK_FALSE(DualSimplexOptions{}.bound_perturbation_outward);
-    CHECK(solveWith(false).bound_perturbation_activations >= 1);
+    CHECK(solveWith(false).bound_perturbation_activations == 0);
     CHECK(solveWith(true).bound_perturbation_activations >= 1);
 }
 
@@ -1721,7 +1677,6 @@ TEST_CASE("DualSimplex: a stalled primal phase puts the outward perturbation on"
         DualSimplexSolver solver;
         DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_cost_perturbation = false;
-        opts.enable_bound_perturbation = outward_stall_mode;
         opts.bound_perturbation_outward = outward_stall_mode;
         if (outward_stall_mode) {
             opts.bound_perturbation_stall_pivots = 1;
@@ -1758,40 +1713,6 @@ TEST_CASE("DualSimplex: a stalled primal phase puts the outward perturbation on"
     CHECK(solveWith(1, true) == 0);
 }
 
-// Both stall modes on chainLp() (#426), threshold one degenerate pivot. The
-// inward perturbation comes off at the first non-degenerate pivot and on
-// again at the next degenerate one; the outward one stays on until the
-// optimum, so it is switched on once.
-TEST_CASE("DualSimplex: the outward stall perturbation stays on until the optimum",
-          "[dual_simplex][degeneracy]") {
-    const LpProblem lp = chainLp();
-    auto solveWith = [&](bool outward) {
-        DualSimplexSolver solver;
-        DualSimplexOptions opts = mipx::test::plainDualOptions();
-        opts.enable_bound_perturbation = true;
-        opts.bound_perturbation_outward = outward;
-        opts.bound_perturbation_stall_pivots = 1;
-        opts.bound_perturbation_magnitude = 1e-3;
-        solver.setOptions(opts);
-        solver.setVerbose(false);
-        solver.load(lp);
-        const auto result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK_THAT(result.objective, WithinAbs(-10.5, 1e-9));
-        const auto x = solver.getPrimalValues();
-        REQUIRE(x.size() == static_cast<std::size_t>(kChainCols));
-        for (Index j = 0; j < kChainCols; ++j) {
-            INFO("column " << j);
-            CHECK_THAT(x[j], WithinAbs(0.5, 1e-9));
-        }
-        const auto& stats = solver.getDegeneracyStats();
-        CHECK(stats.primal_bound_perturbation_activations == 0);
-        return stats.bound_perturbation_activations;
-    };
-    CHECK(solveWith(false) >= 2);
-    CHECK(solveWith(true) == 1);
-}
-
 // A cleanup whose budget runs out on a basis infeasible for the unperturbed
 // LP is not an optimum (#426). min -2x - y over x, y >= 0 and the rows
 // x <= 1/2 - d, x + y <= 1, y <= 1/2 (d = 1e-3; the middle row is
@@ -1823,7 +1744,6 @@ TEST_CASE("DualSimplex: an exhausted cleanup on an infeasible basis is not optim
         DualSimplexSolver solver;
         DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_cost_perturbation = false;
-        opts.enable_bound_perturbation = false;
         opts.enable_primal_bound_perturbation = true;
         opts.primal_bound_perturbation_base = 1e-2;
         opts.bound_perturbation_cleanup_iter_limit = cleanup_limit;
@@ -3085,12 +3005,11 @@ private:
 };
 }  // namespace
 
-TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_backtrack",
-          "[dual_simplex][basis]") {
+TEST_CASE("DualSimplex: a singular basis mid-solve backtracks", "[dual_simplex][basis]") {
     // #860: the third factorization, a scheduled one past updates, is made
-    // to fail as a singular basis does. singular_backtrack goes back to the
-    // basis of the second and reaches the optimum from there; without it, or
-    // when the backtracked basis fails too, the crash basis does.
+    // to fail as a singular basis does. The solve goes back to the basis of the
+    // second and reaches the optimum from there; when the backtracked basis
+    // fails too, the crash basis does.
     const auto lp = buildBoxedRangedLP(120, 360);
     struct Run {
         LpResult result;
@@ -3100,10 +3019,9 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
         int updates_at_throw = -1;
         Index update_cap = 0;  // the LU's, after the solve
     };
-    const auto run = [&lp](bool backtrack, int first, int count) {
+    const auto run = [&lp](int first, int count) {
         DualSimplexOptions opts;
         opts.lu_update_limit = 10;
-        opts.singular_backtrack = backtrack;
         SingularFactorizations observer(first, count);
         DualSimplexSolver solver;
         solver.setVerbose(false);
@@ -3120,7 +3038,7 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
         r.update_cap = mipx::test::DualSimplexPricingAccess::refactorWindow(solver).first;
         return r;
     };
-    const Run reference = run(true, 0, 0);
+    const Run reference = run(0, 0);
     REQUIRE(reference.result.status == Status::Optimal);
     REQUIRE(reference.factorizations >= 5);
     const auto optimal = [&](const Run& r) {
@@ -3131,7 +3049,7 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
     };
 
     SECTION("backtrack") {
-        const Run r = run(true, 3, 1);
+        const Run r = run(3, 1);
         // A basis the updates made, more than one past the saved one.
         REQUIRE(r.updates_at_throw > 1);
         optimal(r);
@@ -3139,15 +3057,8 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
         CHECK(r.refactors.singular_recovery == 0);
         CHECK_FALSE(r.start_singular);
     }
-    SECTION("off: a crash basis") {
-        const Run r = run(false, 3, 1);
-        optimal(r);
-        CHECK(r.refactors.singular_backtrack == 0);
-        CHECK(r.refactors.singular_recovery == 1);
-        CHECK(r.start_singular);
-    }
     SECTION("a backtracked basis that fails too: a crash basis") {
-        const Run r = run(true, 3, 2);
+        const Run r = run(3, 2);
         optimal(r);
         CHECK(r.refactors.singular_backtrack == 1);
         CHECK(r.refactors.singular_recovery == 1);

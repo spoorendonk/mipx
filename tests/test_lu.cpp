@@ -14,6 +14,7 @@
 #include <numeric>
 #include <random>
 #include <span>
+#include <utility>
 #include <vector>
 
 using namespace mipx;
@@ -3937,6 +3938,65 @@ std::vector<Index> expectedUnitColumns(const SparseMatrix& A, std::span<const In
     return out;
 }
 
+// The pivots (row, basis position) the pre-pass should peel after the unit
+// steps `units`: the row singletons until none is left, then the column
+// singletons, each sorted. A column singleton's step empties no other row.
+struct Peel {
+    std::vector<std::pair<Index, Index>> rows;
+    std::vector<std::pair<Index, Index>> cols;
+};
+Peel expectedPeel(const SparseMatrix& A, std::span<const Index> basis,
+                  std::span<const Index> units) {
+    const auto n = static_cast<Index>(basis.size());
+    std::vector<uint8_t> row_out(basis.size(), uint8_t{0});
+    std::vector<uint8_t> col_out(basis.size(), uint8_t{0});
+    // The build's filter drops entries below kZeroTol, 1e-13.
+    std::vector<std::pair<Index, Index>> entries;
+    for (Index p = 0; p < n; ++p) {
+        const SparseVectorView col = A.col(basis[static_cast<std::size_t>(p)]);
+        for (Index k = 0; k < col.size(); ++k) {
+            if (std::abs(col.values[k]) >= 1e-13) {
+                entries.emplace_back(col.indices[k], p);
+            }
+        }
+    }
+    const auto active = [&](const std::pair<Index, Index>& e) {
+        return row_out[static_cast<std::size_t>(e.first)] == 0 &&
+               col_out[static_cast<std::size_t>(e.second)] == 0;
+    };
+    const auto take = [&](const std::pair<Index, Index>& e) {
+        row_out[static_cast<std::size_t>(e.first)] = uint8_t{1};
+        col_out[static_cast<std::size_t>(e.second)] = uint8_t{1};
+    };
+    for (const Index p : units) {
+        take({A.col(basis[static_cast<std::size_t>(p)]).indices[0], p});
+    }
+    const auto peel = [&](bool by_row) {
+        std::vector<std::pair<Index, Index>> out;
+        for (bool found = true; found;) {
+            found = false;
+            std::vector<Index> count(basis.size(), 0);
+            for (const auto& e : entries) {
+                count[static_cast<std::size_t>(by_row ? e.first : e.second)] += active(e) ? 1 : 0;
+            }
+            for (const auto& e : entries) {
+                if (active(e) &&
+                    count[static_cast<std::size_t>(by_row ? e.first : e.second)] == 1) {
+                    take(e);
+                    out.push_back(e);
+                    found = true;
+                }
+            }
+        }
+        std::ranges::sort(out);
+        return out;
+    };
+    Peel result;
+    result.rows = peel(true);
+    result.cols = peel(false);
+    return result;
+}
+
 // Replace basis position q by column `entering`, through `lu`'s update.
 void enterColumn(SparseLU& lu, const SparseMatrix& A, std::vector<Index>& basis, Index entering) {
     const auto n = static_cast<Index>(basis.size());
@@ -4222,12 +4282,9 @@ TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solve
     checkAgainstFresh(on, A, basis, rng);
 }
 
-TEST_CASE("SparseLU: row singletons first peels the same pivots and puts more in L", "[lu]") {
-    // setRowSingletonsFirst (#852) against the default order. A singleton
-    // stays one until it is taken, so both orders peel the same pivots and
-    // leave the same kernel, and L + U has the same size; a row singleton's
-    // step puts its entries in L. n = 700 has a BTF permutation, the others
-    // do not, and a tiny stored entry sends the pre-pass to its copy.
+TEST_CASE("SparseLU: the pre-pass takes row and column singletons and leaves the kernel", "[lu]") {
+    // Row singletons go first (#852). n = 700 has a BTF permutation, the
+    // others do not, and a tiny stored entry sends the pre-pass to its copy.
     const Index n = GENERATE(Index{90}, Index{700}, Index{1500});
     const Real slack_share = GENERATE(0.5, 0.9);
     const bool ft = GENERATE(false, true);
@@ -4253,37 +4310,35 @@ TEST_CASE("SparseLU: row singletons first peels the same pivots and puts more in
         A = SparseMatrix(n, A.numCols(), trips);
     }
 
-    auto setUp = [&](SparseLU& lu, bool rows_first) {
-        lu.setForrestTomlin(ft);
-        lu.setMaxUpdates(1000);
-        lu.setSingletonPrepass(true);
-        lu.setLogicalFirst(logical_first);
-        lu.setRowSingletonsFirst(rows_first);
-        lu.setFactorProfiling(true);
-        lu.factorize(A, basis);
-    };
-    SparseLU off;
     SparseLU on;
-    setUp(off, false);
-    setUp(on, true);
-    CHECK(on.unitStepsForTesting() == off.unitStepsForTesting());
-    const Index peeled = on.prepassStepsForTesting();
-    CHECK(peeled == off.prepassStepsForTesting());
-    auto pivots = [&](const SparseLU& f) {
+    on.setForrestTomlin(ft);
+    on.setMaxUpdates(1000);
+    on.setSingletonPrepass(true);
+    on.setLogicalFirst(logical_first);
+    on.setFactorProfiling(true);
+    on.factorize(A, basis);
+    const SparseLU::FactorProfile& p = on.factorProfile();
+    CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps == n);
+
+    // The unit steps (none under a BTF permutation), then every row singleton,
+    // then every column singleton.
+    const std::vector<Index> units =
+        logical_first && n != 700 ? expectedUnitColumns(A, basis) : std::vector<Index>{};
+    const Peel expected = expectedPeel(A, basis, units);
+    REQUIRE_FALSE(expected.rows.empty());
+    CHECK(on.unitStepsForTesting() == static_cast<Index>(units.size()));
+    REQUIRE(on.prepassStepsForTesting() ==
+            static_cast<Index>(units.size() + expected.rows.size() + expected.cols.size()));
+    const auto pivots = [&](std::size_t from, std::size_t count) {
         std::vector<std::pair<Index, Index>> out;
-        for (Index k = 0; k < peeled; ++k) {
-            out.emplace_back(f.rowPermutation()[static_cast<std::size_t>(k)],
-                             f.colPermutation()[static_cast<std::size_t>(k)]);
+        for (std::size_t k = from; k < from + count; ++k) {
+            out.emplace_back(on.rowPermutation()[k], on.colPermutation()[k]);
         }
         std::ranges::sort(out);
         return out;
     };
-    CHECK(pivots(on) == pivots(off));
-    const SparseLU::FactorProfile& p = on.factorProfile();
-    CHECK(p.row_singleton_steps > off.factorProfile().row_singleton_steps);
-    CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps == n);
-    CHECK(on.factorNnz() == off.factorNnz());
-    CHECK(on.lNnz() > off.lNnz());
+    CHECK((pivots(units.size(), expected.rows.size()) == expected.rows));
+    CHECK((pivots(units.size() + expected.rows.size(), expected.cols.size()) == expected.cols));
 
     CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
     std::mt19937 rng(8522U);
@@ -4343,7 +4398,6 @@ TEST_CASE("SparseLU: row singletons first leaves a few columns to the other pass
         lu.setForrestTomlin(ft);
         lu.setSingletonPrepass(true);
         lu.setLogicalFirst(logical_first);
-        lu.setRowSingletonsFirst(true);
     };
     SparseLU reused;
     setUp(reused);

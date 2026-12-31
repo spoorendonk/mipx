@@ -47,6 +47,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1603,13 +1604,15 @@ DualSimplexOptions nodeLpOptions() {
 }
 
 // Solve `lp` cold, add the cut row, and re-solve warm under every iteration
-// limit below the measured total. The warm verdict fails the solver's check
-// and triggers a cold retry. Require a limited run that restores the warm
-// basis after the cold retry so the test exercises the #249 bug, where the
-// restored warm point was returned with the rejected verdict.
+// limit below the measured total. The warm verdict, `warm_status`, fails the
+// solver's check and triggers a cold retry; a warm Optimal gets the unscaled
+// clean-up first, which must not settle it. Require a limited run that
+// restores the warm basis after the cold retry so the test exercises the #249
+// bug, where the restored warm point was returned with the rejected verdict.
 void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
                              const std::vector<Real>& vals, Real lo, Real up,
-                             [[maybe_unused]] Int default_iterations, Status full_status) {
+                             [[maybe_unused]] Int default_iterations, Status warm_status,
+                             Status full_status) {
     const std::vector<Index> starts{0};
     const std::vector<Real> los{lo};
     const std::vector<Real> ups{up};
@@ -1620,18 +1623,20 @@ void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
         solver.addRows(starts, idx, vals, los, ups);
         solver.setIterationLimit(limit);
         const LpResult result = solver.solve();
-        return std::pair{result, solver.getRefactorStats()};
+        return std::tuple{result, solver.getRefactorStats(), solver.basisStartStats()};
     };
     const DualSimplexOptions plain = mipx::test::plainDualOptions();
-    const auto [full, full_refactors] = resolve(10000, plain);
+    const auto [full, full_refactors, full_starts] = resolve(10000, plain);
     REQUIRE(full.status == full_status);
 #if !defined(MIPX_FP_CONTRACT_OFF)
     REQUIRE(full.iterations == default_iterations);
 #endif
     REQUIRE(full_refactors.start >= 2);
+    REQUIRE(full_starts.cold_fallback);
+    REQUIRE(full_starts.reach_only_cleanup == (warm_status == Status::Optimal));
     bool restored_warm_basis = false;
     for (Int limit = 1; limit < full.iterations; ++limit) {
-        const auto [limited, refactors] = resolve(limit, plain);
+        const auto [limited, refactors, starts_stats] = resolve(limit, plain);
         INFO("iteration limit " << limit << " of " << full.iterations);
         CHECK(limited.status == Status::IterLimit);
         restored_warm_basis |= refactors.cold_restore > 0;
@@ -1641,12 +1646,12 @@ void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
     // The same limits on the options a MIP's LPs run on. Their path may have
     // no failed verdict in it, but no limit may give one.
     const DualSimplexOptions mip = nodeLpOptions();
-    const LpResult mip_full = resolve(10000, mip).first;
+    const LpResult mip_full = std::get<0>(resolve(10000, mip));
     REQUIRE(mip_full.status == full_status);
     REQUIRE(mip_full.iterations >= 1);
     for (Int limit = 0; limit < mip_full.iterations; ++limit) {
         INFO("mip(), iteration limit " << limit << " of " << mip_full.iterations);
-        CHECK(resolve(limit, mip).first.status == Status::IterLimit);
+        CHECK(std::get<0>(resolve(limit, mip)).status == Status::IterLimit);
     }
 }
 
@@ -1654,27 +1659,27 @@ void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
 
 TEST_CASE("Regression #249: a warm Optimal that failed its check is not returned on a limit",
           "[lp_validity]") {
-    // Audit cuts seed 46234, variant 5, round 0: the warm re-solve's Optimal
-    // after four iterations leaves a reduced cost of the wrong sign against
-    // an infinite bound, so the check fails it; the cold run takes four more.
-    // (Seed 166, the first literal here, failed only the duality gap's
-    // dropped reduced costs, and passes since #282.)
+    // Audit cuts seed 46234, variant 5, round 0, with x4's cost, x2's entry in
+    // row 1 and x0's in the cut changed: as it was, the unscaled clean-up
+    // (#1129) settles the refuted Optimal, and no cold run follows (#1145).
+    // Here the clean-up does not settle it, after three iterations with the
+    // warm solve's, and the cold run takes six more: a limit can also fall
+    // inside the clean-up.
     const LpProblem lp = literalLp(
-        Sense::Maximize, 6.375, {53.90625, -0.10781250000000001, 1293.75, 4312.5, -13.75, 13656.25},
+        Sense::Maximize, 6.375,
+        {53.90625, -0.10781250000000001, 1293.75, 4312.5, -309.375, 13656.25},
         {-kInf, -kInf, -0.033750000000000002, -kInf, 0.025000000000000001, -kInf},
         {0.58750000000000002, 425, 0.018749999999999999, kInf, 0.025000000000000001, kInf},
         {-0.87187500000000007, -0.012}, {-0.87187500000000007, -0.012},
         {{0, 0, 1.875},
          {0, 5, 462.5},
          {1, 1, -3.7499999999999997e-05},
-         {1, 2, 0.45000000000000007},
+         {1, 2, 5.0625000000000009},
          {1, 3, 1.5},
          {1, 5, 0.125}});
-    // The repair of #1129 takes two iterations here and does not pass, so the
-    // cold run follows it: a limit can also fall inside the repair.
     requireNoVerdictOnLimit(lp, {0, 1, 2, 5},
-                            {-6.2500000000000001e-05, 36250, -50000, 0.00013750000000000001},
-                            15712721.894821055, kInf, 10, Status::Optimal);
+                            {-0.00020312500000000002, 36250, -50000, 0.00013750000000000001},
+                            15712721.894821055, kInf, 9, Status::Optimal, Status::Optimal);
 }
 
 TEST_CASE("Regression #249: a warm Infeasible that failed its check is not returned on a limit",
@@ -1708,7 +1713,7 @@ TEST_CASE("Regression #249: a warm Infeasible that failed its check is not retur
                    {4, 3, -0.375},
                    {4, 4, 43.75}});
     requireNoVerdictOnLimit(lp, {0, 1, 2, 4}, {-0.17500000000000002, 2500, 0.0002875, -125}, -kInf,
-                            -638300.83653284155, 7, Status::Optimal);
+                            -638300.83653284155, 7, Status::Infeasible, Status::Optimal);
 }
 
 TEST_CASE("Regression #282: a tiny reduced cost on a large fixed column leaves no duality gap",

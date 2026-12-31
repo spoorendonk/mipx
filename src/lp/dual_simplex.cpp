@@ -405,7 +405,6 @@ bool DualSimplexSolver::loadUntil(const LpProblem& problem, const Deadline& dead
     basis_start_stats_ = {};
     nonbasic_pos_.clear();
     bound_perturb_active_ = false;
-    bound_perturb_outward_ = false;
     bound_perturb_activations_ = 0;
     bound_perturb_level_ = 0;
     lower_bound_perturb_.clear();
@@ -1006,30 +1005,6 @@ bool DualSimplexSolver::applyScaling(const Deadline& deadline) {
         obj_[j] *= col_scale_[j];
     }
     return true;
-}
-
-void DualSimplexSolver::unscaleResults() {
-    if (!scaled_) {
-        return;
-    }
-
-    // Unscale primal values: x_j = col_scale_j * x'_j for structural, row_scale_i * s'_i for slack.
-    for (Index j = 0; j < num_cols_; ++j) {
-        primal_[j] *= col_scale_[j];
-    }
-    for (Index i = 0; i < num_rows_; ++i) {
-        primal_[num_cols_ + i] /= row_scale_[i];
-    }
-
-    // Unscale duals: y'_i was computed for scaled problem. Original y_i = y'_i * row_scale_i.
-    for (Index i = 0; i < num_rows_; ++i) {
-        dual_[i] *= row_scale_[i];
-    }
-
-    // Unscale reduced costs for structural vars.
-    for (Index j = 0; j < num_cols_; ++j) {
-        reduced_cost_[j] /= col_scale_[j];
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3094,7 +3069,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     status_ = Status::Error;
     solve_start_ = SolveClock::now();
     bound_perturb_active_ = false;
-    bound_perturb_outward_ = false;
     bound_perturb_activations_ = 0;
     bound_perturb_level_ = 0;
     lower_bound_perturb_.clear();
@@ -3412,9 +3386,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.setThresholdPivotSearch(options_.lu_threshold_pivot_search);
     lu_.setLogicalFirst(options_.lu_logical_first);
     lu_.setWorkRefactorRatio(lu_work_ratio);
-    lu_.setRowSingletonsFirst(options_.lu_row_singletons_first);
-    lu_.setLTransposeByRow(options_.lu_ltranspose_by_row);
-    lu_.setSolveDropTolerance(options_.lu_solve_drop_tolerance);
+    // As HiGHS (#842): BTRAN's L^-T stage scatters over a row-wise copy of L,
+    // and the solves take entries of at most 1e-14 for zero.
+    lu_.setLTransposeByRow(true);
+    lu_.setSolveDropTolerance(1e-14);
     // After each factorization the loop recomputes the basic primal values
     // and the duals, each a pass over [A | -I].
     lu_.setRefactorOverheadWork(2 * static_cast<uint64_t>(augmented_.numNonzeros()));
@@ -3503,7 +3478,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     std::uint64_t merit_inputs_gen = 0;
     std::uint64_t row_m_gen = ~std::uint64_t{0};
     // HiGHS's backtracking basis (HEkk::putBacktrackingBasis and
-    // getNonsingularInverse; singular_backtrack, #860): the basis of the last
+    // getNonsingularInverse, #860): the basis of the last
     // factorization that succeeded, with its nonbasic values and pricing
     // weights. A basis that then factors singular goes back to it, and the LU
     // takes half the updates it had until the next factorization succeeds.
@@ -3536,9 +3511,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
     } backtrack_limit_scope{lu_, backtrack_limit_lowered, lu_update_limit};
     const auto putBacktrackingBasis = [&]() {
-        if (!options_.singular_backtrack) {
-            return;
-        }
         backtrack.saved = true;
         backtrack.weights_valid = dse_weights_valid_;
         backtrack.dse_active = dse_active_;
@@ -3617,7 +3589,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // restart), whose distance from the saved one is not `updates`.
             const bool from_updates =
                 trigger != &RefactorStats::start && trigger != &RefactorStats::stall_restart;
-            if (options_.singular_backtrack && backtrack.saved && from_updates && updates > 1) {
+            if (backtrack.saved && from_updates && updates > 1) {
                 ++basis_epoch;
                 repair_rejected_row = -1;
                 getBacktrackingBasis();
@@ -4377,68 +4349,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     std::copy(row_upper_.begin(), row_upper_.end(),
               base_var_upper.begin() + static_cast<std::size_t>(num_cols_));
 
-    // Per-variable perturbation base magnitudes (problem-adapted).
-    // For structural columns: based on column coefficient range and objective.
-    // For slacks: based on base magnitude and bound-width scaling.
-    // Uses logarithmic distribution: eps_j = base * 10^(hash_uniform * range).
-    std::vector<Real> var_perturb_base(static_cast<std::size_t>(numVars()), 0.0);
-    {
-        const Real base_mag = options_.bound_perturbation_magnitude;
-        // Compute per-column max|a_ij| for coefficient-range scaling.
-        std::vector<Real> col_max_abs(static_cast<std::size_t>(num_cols_), 0.0);
-        for (Index i = 0; i < num_rows_; ++i) {
-            auto rv = matrix_.row(i);
-            for (Index p = 0; p < rv.size(); ++p) {
-                const Index j = rv.indices[p];
-                const Real av = std::abs(rv.values[p]);
-                Real& cm = col_max_abs[static_cast<std::size_t>(j)];
-                if (av > cm) {
-                    cm = av;
-                }
-            }
-        }
-        for (Index k = 0; k < numVars(); ++k) {
-            const std::size_t ks = static_cast<std::size_t>(k);
-            const Real lb = base_var_lower[ks];
-            const Real ub = base_var_upper[ks];
-            if (lb == -kInf && ub == kInf) {
-                continue;
-            }
-
-            // Deterministic hash for logarithmic distribution.
-            const uint32_t hash = static_cast<uint32_t>(k + 1) * 2246822519u;
-            // Uniform in [0, 1) from hash bits.
-            const Real u = static_cast<Real>((hash >> 8) & 0xffffff) / 16777216.0;
-            // Logarithmic spread: 10^(u * 2) gives range [1, 100].
-            const Real log_weight = std::pow(10.0, u * 2.0);
-
-            Real coeff_scale = 1.0;
-            if (k < num_cols_) {
-                // Scale by column coefficient range and objective magnitude.
-                const Real cm = col_max_abs[ks];
-                if (cm > kZeroTol) {
-                    coeff_scale = std::max(1.0, 1.0 / cm);
-                }
-                const Real obj_mag = std::abs(obj_[k]);
-                if (obj_mag > kZeroTol) {
-                    coeff_scale = std::max(coeff_scale, obj_mag);
-                }
-            }
-            // Bound-width scaling: narrower bounds get smaller perturbation.
-            Real bound_scale = 1.0;
-            if (lb != -kInf && ub != kInf) {
-                const Real width = ub - lb;
-                if (width > 4.0 * kPrimalTol) {
-                    bound_scale = std::min(1.0, width * 0.1);
-                }
-            }
-
-            var_perturb_base[ks] = base_mag * log_weight * coeff_scale * bound_scale;
-        }
-        // Charge: the bounds' copy, the column maxima (zeroing and the
-        // entries) and the bases (zeroing and the loop).
-        chargeWork(ActualWorkStats::Other, 3 * num_vars_u + num_cols_u + nnz_u);
-    }
+    chargeWork(ActualWorkStats::Other, num_vars_u);  // the bounds' copy
 
     SparseWorkVector pivot_row_alpha(numVars());
     // pivot_row_alpha's entries on structurals, from its last assembly.
@@ -5066,10 +4977,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     Int bound_perturb_streak_mark = 0;
 
     // While perturbed, pivots park nonbasic variables on the perturbed bounds
-    // (lb + eps, ub - eps; lb - eps, ub + eps for the outward perturbation,
-    // #425), and they stay there after the perturbation comes
-    // off mid-solve: moving them back at once would undo the progress the
-    // perturbation bought. snapNonbasicToBounds() moves each back onto its
+    // (lb - eps, ub + eps), and they stay there after the perturbation comes
+    // off mid-solve, at a stall restart: moving them back at once would undo
+    // the progress the perturbation bought. snapNonbasicToBounds() moves each back onto its
     // true bound, so the basis is a vertex of the model again, before the
     // solve accepts an optimum and when it stops; the caller then recomputes
     // the basic primals (it returns true when it moved anything).
@@ -5079,11 +4989,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // unscaled clean-up), so a cleanup that returns to the primal phase does
     // not perturb again.
     bool outward_perturbation_applied = false;
-    // An outward perturbation (#425, #426) has been on in this call, so a
-    // fixed variable may sit nonbasic at a widened bound.
-    bool outward_perturbation_used = false;
-    const bool stall_outward =
-        options_.enable_bound_perturbation && options_.bound_perturbation_outward;
+    const bool stall_outward = options_.bound_perturbation_outward;
     // Every pivot (a primal bound flip included) moves the decaying count.
     auto countStallPivot = [&](bool degenerate) {
         if (degenerate) {
@@ -5106,7 +5012,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return;
         }
         bound_perturb_active_ = false;
-        bound_perturb_outward_ = false;
         row_bounds_valid = false;
         std::fill(lower_bound_perturb_.begin(), lower_bound_perturb_.end(), 0.0);
         std::fill(upper_bound_perturb_.begin(), upper_bound_perturb_.end(), 0.0);
@@ -5122,10 +5027,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         chargeWork(ActualWorkStats::Other, nonbasic_.size());
         for (Index k : nonbasic_) {
             const std::size_t ks = static_cast<std::size_t>(k);
-            // The outward perturbation widens fixed variables too (HiGHS
+            // The perturbation widens fixed variables too (HiGHS
             // does, for basic ones), so one that left the basis while it was
             // on carries AtLower or AtUpper: it is Fixed again.
-            if (outward_perturbation_used && base_var_lower[ks] == base_var_upper[ks] &&
+            if (base_var_lower[ks] == base_var_upper[ks] &&
                 (var_status_[k] == BasisStatus::AtLower ||
                  var_status_[k] == BasisStatus::AtUpper)) {
                 var_status_[k] = BasisStatus::Fixed;
@@ -5142,76 +5047,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     break;
             }
         }
-        return true;
-    };
-
-    // Activate or escalate bound perturbation using problem-adapted magnitudes.
-    // level_override >= 0 forces a specific escalation level.
-    auto activateBoundPerturbation = [&](Int level_override = -1) -> bool {
-        if (!options_.enable_bound_perturbation) {
-            return false;
-        }
-        if (options_.bound_perturbation_magnitude <= 0.0) {
-            return false;
-        }
-
-        const Int level = (level_override >= 0) ? level_override : bound_perturb_level_;
-        if (!bound_perturb_active_) {
-            // Fresh activation: check activation budget.
-            if (options_.bound_perturbation_max_activations >= 0 &&
-                bound_perturb_activations_ >= options_.bound_perturbation_max_activations) {
-                return false;
-            }
-        }
-
-        // Compute level multiplier: initial_scale * expand_factor^level.
-        const Real initial_scale = std::max(1e-6, options_.bound_perturbation_initial_scale);
-        const Real expand_factor = std::max(1.0, options_.bound_perturbation_expand_factor);
-        Real level_mult = initial_scale;
-        for (Int i = 0; i < level; ++i) {
-            level_mult *= expand_factor;
-        }
-
-        const Index n = numVars();
-        lower_bound_perturb_.assign(static_cast<std::size_t>(n), 0.0);
-        upper_bound_perturb_.assign(static_cast<std::size_t>(n), 0.0);
-        chargeWork(ActualWorkStats::Other, 3 * num_vars_u);  // the zeroing, the loop
-
-        for (Index k = 0; k < n; ++k) {
-            const std::size_t ks = static_cast<std::size_t>(k);
-            const Real lb = base_var_lower[ks];
-            const Real ub = base_var_upper[ks];
-            if (lb == -kInf && ub == kInf) {
-                continue;
-            }
-
-            Real eps = var_perturb_base[ks] * level_mult;
-            if (eps <= kZeroTol) {
-                continue;
-            }
-
-            if (lb != -kInf && ub != kInf) {
-                const Real width = ub - lb;
-                if (width <= 4.0 * kPrimalTol) {
-                    continue;
-                }
-                eps = std::min(eps, 0.25 * width);
-                lower_bound_perturb_[k] = eps;
-                upper_bound_perturb_[k] = eps;
-            } else if (lb != -kInf) {
-                lower_bound_perturb_[k] = eps;
-            } else if (ub != kInf) {
-                upper_bound_perturb_[k] = eps;
-            }
-        }
-
-        if (!bound_perturb_active_) {
-            ++bound_perturb_activations_;
-        }
-        bound_perturb_active_ = true;
-        row_bounds_valid = false;
-        nonbasic_off_bounds = true;
-        bound_perturb_level_ = level;
         return true;
     };
 
@@ -5257,9 +5092,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         }
         bound_perturb_active_ = true;
-        bound_perturb_outward_ = true;
         row_bounds_valid = false;
-        outward_perturbation_used = true;
         nonbasic_off_bounds = true;
         bound_perturb_level_ = level;
         return true;
@@ -5299,12 +5132,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         return basicsWithinBaseBounds() && nonbasicsDualFeasible();
     };
 
-    // A stall's first activation (#426's outward mode or the inward one),
-    // within bound_perturbation_max_activations.
+    // A stall's first activation (bound_perturbation_outward, #426), within
+    // bound_perturbation_max_activations.
     auto activateStallBoundPerturbation = [&]() -> bool {
-        if (!stall_outward) {
-            return activateBoundPerturbation(0);
-        }
         if (options_.bound_perturbation_max_activations >= 0 &&
             bound_perturb_activations_ >= options_.bound_perturbation_max_activations) {
             return false;
@@ -5322,10 +5152,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (bound_perturb_level_ >= max_level) {
             return false;
         }
-        if (bound_perturb_outward_) {
-            return activateOutwardBoundPerturbation(bound_perturb_level_ + 1);
-        }
-        return activateBoundPerturbation(bound_perturb_level_ + 1);
+        return activateOutwardBoundPerturbation(bound_perturb_level_ + 1);
     };
 
     // Log header.
@@ -5484,24 +5311,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 status_ = Status::Error;
                 break;
             }
-            if (degenerate_pivot_streak == 0) {
-                if (bound_perturb_outward_) {
-                    // The outward perturbation stays until the optimum; the
-                    // next escalation waits for a new stall (in the outward
-                    // mode, #426, the mark follows the decaying count below).
-                    if (!stall_outward) {
-                        bound_perturb_streak_mark = 0;
-                    }
-                } else {
-                    // Degeneracy resolved: de-activate perturbation.
-                    clearBoundPerturbation();
-                    bound_perturb_level_ = 0;
-                    need_infeasible_rebuild = true;
-                }
+            // The perturbation stays until the optimum; the next escalation
+            // waits for a new stall (with bound_perturbation_outward, #426,
+            // the mark follows the decaying count below).
+            if (degenerate_pivot_streak == 0 && !stall_outward) {
+                bound_perturb_streak_mark = 0;
             }
         }
-        // The outward mode (#426) counts the stall on its decaying count, the
-        // others on the streak.
+        // bound_perturbation_outward (#426) counts the stall on its decaying
+        // count, the others on the streak.
         const Int stall_count = stall_outward ? stall_cycle_count : degenerate_pivot_streak;
         if (stall_outward) {
             // The mark follows the count down, so an escalation waits for
@@ -5509,7 +5327,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // the last activation or escalation.
             bound_perturb_streak_mark = std::min(bound_perturb_streak_mark, stall_count);
         }
-        if ((options_.enable_bound_perturbation || bound_perturb_outward_) &&
+        if ((stall_outward || bound_perturb_active_) &&
             options_.bound_perturbation_stall_pivots > 0 &&
             stall_count >= options_.bound_perturbation_stall_pivots) {
             if (!bound_perturb_active_) {
@@ -6391,11 +6209,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             // A primal phase that stalls (#546): once its decaying count
             // reaches primal_stall_perturbation_pivots, the same outward
-            // perturbation replaces an inward one that is on, at most once
-            // per call; an outward one already on (#426's stall mode) stays
-            // as it is. Its escalation and removal are those of #425's.
+            // perturbation goes on, at most once per call; one already on
+            // (#426's) stays as it is. Its escalation and removal are those
+            // of #425's.
             if (options_.primal_stall_perturbation_pivots > 0 && !outward_perturbation_applied &&
-                !bound_perturb_outward_ && !in_cleanup_phase &&
+                !bound_perturb_active_ && !in_cleanup_phase &&
                 primal_stall_cycle_count >= options_.primal_stall_perturbation_pivots) {
                 outward_perturbation_applied = true;
                 if (activateOutwardBoundPerturbation(0)) {
@@ -9424,13 +9242,11 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
     // positions, and what is left of B stays nonsingular: each dropped column
     // is the unit column of a dropped row.
     bool repack = false;
-    bool repack_failed = false;
-    if (options_.keep_basis_on_row_removal && has_basis_) {
+    if (has_basis_) {
         const auto sized = [&](const auto& v) { return static_cast<Index>(v.size()) == old_vars; };
         repack = static_cast<Index>(basis_.size()) == old_rows && sized(var_status_) &&
                  sized(primal_) && sized(reduced_cost_) && sized(basis_pos_) &&
                  pivotInRemovedRowLogicals(row_map);
-        repack_failed = !repack;
     }
 
     // Compact row bounds and scaling.
@@ -9479,7 +9295,7 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
         // The weights that stay exact (#829): with every removed row's logical
         // basic at a position dropped here, the rows B^{-T} e_i of the other
         // positions lose only zeros.
-        bool keep_weights = static_cast<Index>(dse_row_exact_.size()) == old_rows;
+        const bool keep_weights = static_cast<Index>(dse_row_exact_.size()) == old_rows;
         std::vector<Real> kept_weights;
         std::vector<std::uint8_t> kept_exact;
         if (keep_weights) {
@@ -9493,11 +9309,9 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
             }
         };
 
-        bool can_preserve = !repack_failed;
+        bool can_preserve = repack;
         std::vector<Index> new_basis(static_cast<std::size_t>(new_rows), -1);
-        if (!can_preserve || static_cast<Index>(basis_.size()) != old_rows) {
-            can_preserve = false;
-        } else if (repack) {
+        if (can_preserve) {
             // Every removed row's logical is basic: drop their positions and
             // pack the rest in order.
             Index pos = 0;
@@ -9520,34 +9334,6 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
             }
             if (pos != new_rows) {
                 can_preserve = false;
-            }
-        } else {
-            for (Index old_row = 0; old_row < old_rows; ++old_row) {
-                Index new_row = row_map[old_row];
-                if (new_row < 0) {
-                    const Index dropped = basis_[old_row];
-                    keep_weights = keep_weights && dropped >= num_cols_ && dropped < old_vars &&
-                                   row_map[dropped - num_cols_] < 0;
-                    continue;
-                }
-                Index old_var = basis_[old_row];
-                if (old_var < 0 || old_var >= old_vars) {
-                    can_preserve = false;
-                    break;
-                }
-                Index new_var = var_map[old_var];
-                if (new_var < 0) {
-                    can_preserve = false;
-                    break;
-                }
-                keepWeight(old_row, new_row);
-                new_basis[new_row] = new_var;
-            }
-            for (Index i = 0; i < new_rows; ++i) {
-                if (new_basis[i] < 0) {
-                    can_preserve = false;
-                    break;
-                }
             }
         }
 
@@ -9791,7 +9577,6 @@ void DualSimplexSolver::addCols(std::span<const Index> starts, std::span<const I
     dual_ray_.clear();  // a new column can break a Farkas proof
     primal_ray_.clear();
     bound_perturb_active_ = false;
-    bound_perturb_outward_ = false;
     lower_bound_perturb_.clear();
     upper_bound_perturb_.clear();
 
@@ -9892,47 +9677,44 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
     } catch (const std::runtime_error&) {
         return false;
     }
-    // column_removal_dual_ratio (#785) prices the current basis once and
-    // carries the reduced costs d through the swaps; gone marks the deleted
-    // columns, which neither bind nor enter.
-    const bool ratio = options_.column_removal_dual_ratio;
+    // The ratio test (#785) prices the current basis once and carries the
+    // reduced costs d through the swaps; gone marks the deleted columns, which
+    // neither bind nor enter.
     const auto nv = static_cast<std::size_t>(numVars());
     std::vector<char> gone;
     std::vector<Real> d;
     RemovalRow row;
-    if (ratio) {
-        gone.assign(nv, 0);
-        for (const Index j : cols) {
-            gone[j] = 1;
-        }
-        std::vector<Real> y(static_cast<std::size_t>(num_rows_));
-        for (Index i = 0; i < num_rows_; ++i) {
-            y[i] = varCost(basis_[i]);
-        }
-        lu_.btran(y);
-        d.assign(nv, 0.0);
-        for (Index k = 0; k < numVars(); ++k) {
-            if (var_status_[k] == BasisStatus::Basic) {
-                continue;
-            }
-            if (k < num_cols_) {
-                Real rc = varCost(k);
-                const auto cv = matrix_.col(k);
-                for (Index q = 0; q < cv.size(); ++q) {
-                    rc -= y[cv.indices[q]] * cv.values[q];
-                }
-                d[k] = rc;
-            } else {
-                d[k] = y[k - num_cols_];
-            }
-        }
-        row.alpha.assign(nv, 0.0);
-        row.listed.assign(nv, 0);
+    gone.assign(nv, 0);
+    for (const Index j : cols) {
+        gone[j] = 1;
     }
+    std::vector<Real> y(static_cast<std::size_t>(num_rows_));
+    for (Index i = 0; i < num_rows_; ++i) {
+        y[i] = varCost(basis_[i]);
+    }
+    lu_.btran(y);
+    d.assign(nv, 0.0);
+    for (Index k = 0; k < numVars(); ++k) {
+        if (var_status_[k] == BasisStatus::Basic) {
+            continue;
+        }
+        if (k < num_cols_) {
+            Real rc = varCost(k);
+            const auto cv = matrix_.col(k);
+            for (Index q = 0; q < cv.size(); ++q) {
+                rc -= y[cv.indices[q]] * cv.values[q];
+            }
+            d[k] = rc;
+        } else {
+            d[k] = y[k - num_cols_];
+        }
+    }
+    row.alpha.assign(nv, 0.0);
+    row.listed.assign(nv, 0);
     // The row rho = B^{-T} e_p of the leaving column has rho^T b_p = 1 and is
     // zero on every row whose logical is basic elsewhere, so its largest entry
-    // names a nonbasic logical whose swap keeps B nonsingular: the old rule,
-    // and the ratio test's fallback when no candidate passes its floor.
+    // names a nonbasic logical whose swap keeps B nonsingular: the ratio
+    // test's fallback when no candidate passes its floor.
     std::vector<Real> rho(static_cast<std::size_t>(num_rows_));
     for (const Index p : positions) {
         if (lu_.needsRefactorization()) {
@@ -9945,7 +9727,7 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
         std::ranges::fill(rho, 0.0);
         rho[p] = 1.0;
         lu_.btran(rho);
-        Index entering = ratio ? removalRatioEntering(rho, gone, d, row) : -1;
+        Index entering = removalRatioEntering(rho, gone, d, row);
         if (entering < 0) {
             Index best = -1;
             Real best_abs = 0.0;
@@ -9965,20 +9747,18 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
             entering = num_cols_ + best;
         }
         const Index leaving = basis_[p];
-        if (ratio) {
-            // d_k -= theta alpha_k on the row's nonbasics, theta = d_q / alpha_q,
-            // which takes d_q to 0; the leaving column's goes with it.
-            const Real theta = d[entering] / row.alpha[entering];
-            for (const Index k : row.touched) {
-                if (var_status_[k] != BasisStatus::Basic) {
-                    d[k] -= theta * row.alpha[k];
-                }
-                row.alpha[k] = 0.0;
-                row.listed[k] = 0;
+        // d_k -= theta alpha_k on the row's nonbasics, theta = d_q / alpha_q,
+        // which takes d_q to 0; the leaving column's goes with it.
+        const Real theta = d[entering] / row.alpha[entering];
+        for (const Index k : row.touched) {
+            if (var_status_[k] != BasisStatus::Basic) {
+                d[k] -= theta * row.alpha[k];
             }
-            row.touched.clear();
-            d[entering] = 0.0;
+            row.alpha[k] = 0.0;
+            row.listed[k] = 0;
         }
+        row.touched.clear();
+        d[entering] = 0.0;
         if (dseRowsTracked()) {
             // The rows the swap changes: the support of the entering column's
             // FTRAN, p's among them.
@@ -10128,7 +9908,6 @@ void DualSimplexSolver::removeCols(std::span<const Index> cols) {
     dual_ray_.clear();
     primal_ray_.clear();
     bound_perturb_active_ = false;
-    bound_perturb_outward_ = false;
     lower_bound_perturb_.clear();
     upper_bound_perturb_.clear();
 

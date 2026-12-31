@@ -21,8 +21,7 @@
 // solve, so on and off factorize the same basis, and in the same way
 // --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch,
 // --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577),
-// --dual-lu-logical-first (off) SparseLU::setLogicalFirst (#582), and
-// --dual-lu-row-singletons-first (off) SparseLU::setRowSingletonsFirst (#852).
+// --dual-lu-logical-first (off) SparseLU::setLogicalFirst (#582).
 //
 // --save-basis FILE writes the basis the solve stopped at, and --load-basis
 // FILE factorizes a saved one without running a pivot (#847), so that two
@@ -76,7 +75,6 @@ const std::string kUsage =
     "       [--dual-lu-low-fill on|off (off)]\n"
     "       [--dual-lu-threshold-search on|off (off)]\n"
     "       [--dual-lu-logical-first on|off (off)]\n"
-    "       [--dual-lu-row-singletons-first on|off (off)]\n"
     "       [--save-basis FILE] [--load-basis FILE]\n";
 
 struct Options {
@@ -89,7 +87,6 @@ struct Options {
     bool low_fill = false;       // likewise
     bool threshold = false;      // likewise
     bool logical_first = false;  // likewise
-    bool rows_first = false;     // likewise
     std::string save_basis;
     std::string load_basis;
 };
@@ -161,13 +158,6 @@ Options parse(int argc, char** argv) {
                 opt.logical_first = mode == "on";
             } else {
                 pb::usageError(kUsage, "--dual-lu-logical-first takes on or off");
-            }
-        } else if (arg == "--dual-lu-row-singletons-first") {
-            const std::string mode = value();
-            if (mode == "on" || mode == "off") {
-                opt.rows_first = mode == "on";
-            } else {
-                pb::usageError(kUsage, "--dual-lu-row-singletons-first takes on or off");
             }
         } else if (arg == "--save-basis") {
             opt.save_basis = value();
@@ -328,7 +318,6 @@ int main(int argc, char** argv) {
     lu.setLowFillPivotSearch(opt.low_fill);
     lu.setThresholdPivotSearch(opt.threshold);
     lu.setLogicalFirst(opt.logical_first);
-    lu.setRowSingletonsFirst(opt.rows_first);
     const int repeats = opt.common.repeats;
     std::vector<double> times;
     double profiled_total = 0.0;
