@@ -4671,7 +4671,7 @@ TEST_CASE("SparseLU: rolling updates back restores the marked solves bit for bit
     for (Int u = 0; u < kept_updates; ++u) {
         enterColumn(lu, A, basis, entering++);
     }
-    const auto mark = lu.markUpdates();
+    const auto mark = lu.markForRollback();
     const auto marked_basis = basis;
     const auto want = solves();
 
@@ -4699,7 +4699,8 @@ TEST_CASE("SparseLU: rolling updates back restores the marked solves bit for bit
     CHECK_FALSE(lu.rollBackUpdates(mark));
 }
 
-TEST_CASE("SparseLU: Forrest-Tomlin updates do not roll back", "[lu][rollback][forrest_tomlin]") {
+TEST_CASE("SparseLU: updates over marked Forrest-Tomlin factors roll back",
+          "[lu][rollback][forrest_tomlin]") {
     constexpr Index n = 60;
     const SparseMatrix A = randomSparseBasis(n, 2, 890U);
     std::vector<Index> basis(n);
@@ -4707,12 +4708,65 @@ TEST_CASE("SparseLU: Forrest-Tomlin updates do not roll back", "[lu][rollback][f
     SparseLU lu;
     lu.setForrestTomlin(true);
     lu.factorize(A, basis);
-    const auto mark = lu.markUpdates();
-    CHECK(lu.rollBackUpdates(mark));
+    // One update goes into U, those after the mark over it.
     enterColumn(lu, A, basis, n);
+    const auto mark = lu.markForRollback();
+    const auto marked_basis = basis;
+    const auto solves = [&] {
+        std::pair<std::vector<Real>, std::vector<Real>> out{makeRhs(n, 1.5), makeRhs(n, 1.5)};
+        lu.ftran(out.first);
+        lu.btran(out.second);
+        return out;
+    };
+    const auto want = solves();
+    for (Int round = 0; round < 2; ++round) {
+        enterColumn(lu, A, basis, n + 1);
+        CHECK(lu.numUpdates() == 2);
+        auto x = makeRhs(n, 2.5);
+        const auto b = x;
+        lu.ftran(x);
+        checkClose(denseMultiply(A, basis, x), b);
+        CHECK(solves() != want);
+        REQUIRE(lu.rollBackUpdates(mark));
+        basis = marked_basis;
+        CHECK(lu.numUpdates() == 1);
+        CHECK(solves() == want);
+    }
+    lu.factorize(A, basis);
     CHECK_FALSE(lu.rollBackUpdates(mark));
+}
+
+TEST_CASE("SparseLU: a mark on a branch that was left does not roll back",
+          "[lu][rollback][forrest_tomlin]") {
+    // From one mark, two updates and a mark, then back and three others: the
+    // first branch's mark counts fewer updates, yet they are not its own.
+    constexpr Index n = 60;
+    const bool forrest_tomlin = GENERATE(false, true);
+    CAPTURE(forrest_tomlin);
+    const SparseMatrix A = randomSparseBasis(n, 5, 890U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(forrest_tomlin);
+    lu.factorize(A, basis);
+    const auto root = lu.markForRollback();
+    const auto root_basis = basis;
+    enterColumn(lu, A, basis, n);
+    enterColumn(lu, A, basis, n + 1);
+    const auto left = lu.markForRollback();
+
+    REQUIRE(lu.rollBackUpdates(root));
+    basis = root_basis;
+    for (Index j = n + 2; j < n + 5; ++j) {
+        enterColumn(lu, A, basis, j);
+    }
+    CHECK_FALSE(lu.rollBackUpdates(left));
+    CHECK(lu.numUpdates() == 3);
     auto x = makeRhs(n, 2.5);
     const auto b = x;
     lu.ftran(x);
     checkClose(denseMultiply(A, basis, x), b);
+
+    CHECK(lu.rollBackUpdates(root));
+    CHECK(lu.numUpdates() == 0);
 }

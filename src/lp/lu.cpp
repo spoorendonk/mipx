@@ -550,8 +550,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     ft_entry_eta_.clear();
     ft_last_pivot_.assign(static_cast<std::size_t>(dim_), -1);
     ft_prev_pivot_.clear();
+    eta_serials_.clear();
     ft_pivot_head_.clear();
     forrest_tomlin_ = forrest_tomlin_enabled_;
+    factors_frozen_ = false;
     fr_start_.assign(1, 0);
     fr_index_.clear();
     fr_value_.clear();
@@ -3009,7 +3011,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 void SparseLU::applyFT(std::span<Real> x) const {
     // Product-form update: E^{-1} * x where E has column pivot_pos replaced by d.
     // E^{-1} * x: x'[p] = x[p] / d[p], x'[i] = x[i] - d[i] * x'[p] for i != p.
-    for (Index u = 0; u < num_updates_; ++u) {
+    for (Index u = 0; u < numProductEtas(); ++u) {
         Index pos = ft_pivot_pos_[u];
         x[pos] *= ft_pivot_inv_[u];
         Real xp = x[pos];
@@ -3033,11 +3035,11 @@ void SparseLU::applyFT(std::span<Real> x) const {
 void SparseLU::applyFTTranspose(std::span<Real> x) const {
     // (E^{-1})^T * x in reverse order.
     // (E^{-1})^T: x'[i] stays for i != p, x'[p] = (x[p] - sum d[i]*x[i]) / d[p].
-    if (num_updates_ == 0) {
+    if (numProductEtas() == 0) {
         return;
     }
 
-    for (Index u = num_updates_ - 1; u >= 0; --u) {
+    for (Index u = numProductEtas() - 1; u >= 0; --u) {
         Index pos = ft_pivot_pos_[u];
         Real sum = 0.0;
         if (ft_is_dense_[u] != 0) {
@@ -3059,7 +3061,7 @@ void SparseLU::applyFTTranspose(std::span<Real> x) const {
 }
 
 void SparseLU::applyFTSparse(std::span<Real> x, std::vector<Index>& pattern) const {
-    if (num_updates_ == 0) {
+    if (numProductEtas() == 0) {
         return;
     }
     newMarkEpoch();
@@ -3070,8 +3072,8 @@ void SparseLU::applyFTSparse(std::span<Real> x, std::vector<Index>& pattern) con
     }
     // A dense eta fills x; the pattern is then rebuilt by a scan at the end.
     bool rescan = false;
-    uint64_t touched = static_cast<uint64_t>(num_updates_);
-    for (Index u = 0; u < num_updates_; ++u) {
+    uint64_t touched = static_cast<uint64_t>(numProductEtas());
+    for (Index u = 0; u < numProductEtas(); ++u) {
         const Index pos = ft_pivot_pos_[u];
         // x[pos] == 0 off the pattern, so scaling it needs no pattern entry.
         x[pos] *= ft_pivot_inv_[u];
@@ -3111,7 +3113,7 @@ void SparseLU::applyFTSparse(std::span<Real> x, std::vector<Index>& pattern) con
 }
 
 void SparseLU::applyFTTransposeSparse(std::span<Real> x, std::vector<Index>& pattern) const {
-    if (num_updates_ == 0) {
+    if (numProductEtas() == 0) {
         return;
     }
     newMarkEpoch();
@@ -3134,11 +3136,11 @@ void SparseLU::applyFTTransposeSparse(std::span<Real> x, std::vector<Index>& pat
         mark[i] = id;
     }
     const uint64_t touched = static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_ +
-                             static_cast<uint64_t>(num_updates_);
+                             static_cast<uint64_t>(numProductEtas());
     work_.count(touched);
     update_solve_work_ += touched;
     applyFTTranspose(x);
-    for (Index u = 0; u < num_updates_; ++u) {
+    for (Index u = 0; u < numProductEtas(); ++u) {
         const Index pos = ft_pivot_pos_[u];
         if (mark[pos] != id && x[pos] != 0.0) {
             mark[pos] = id;
@@ -3159,12 +3161,12 @@ void SparseLU::applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& patt
     // the previous one pivoting at p_u (ft_prev_pivot_). Each row list runs
     // newest first, so a range is a prefix walk from its head. Only rows of
     // nonzero values are walked; an eta stored dense takes its dot product.
-    ft_acc_.assign(static_cast<std::size_t>(num_updates_), 0.0);
+    ft_acc_.assign(static_cast<std::size_t>(numProductEtas()), 0.0);
     Real* acc = ft_acc_.data();
     const Index* next = ft_row_next_.data();
     const Index* entry_eta = ft_entry_eta_.data();
     const Real* value = ft_value_.data();
-    uint64_t touched = 2 * static_cast<uint64_t>(num_updates_) + pattern.size();
+    uint64_t touched = 2 * static_cast<uint64_t>(numProductEtas()) + pattern.size();
     for (Index i : pattern) {
         // A repeated input position scatters once.
         if (mark[i] == id) {
@@ -3182,7 +3184,7 @@ void SparseLU::applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& patt
             ++touched;
         }
     }
-    for (Index u = num_updates_ - 1; u >= 0; --u) {
+    for (Index u = numProductEtas() - 1; u >= 0; --u) {
         const Index pos = ft_pivot_pos_[u];
         Real sum = acc[u];
         if (ft_is_dense_[u] != 0) {
@@ -3983,7 +3985,7 @@ void SparseLU::ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern, Spi
     solveLStage(work, steps);
     if (forrest_tomlin_) {
         applyRowEtas(work, steps);
-        if (spike == Spike::Keep) {
+        if (spike == Spike::Keep && !factors_frozen_) {
             spike_idx_.clear();
             spike_val_.clear();
             for (Index step : steps) {
@@ -4012,10 +4014,9 @@ void SparseLU::ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern, Spi
     }
     work_.count(2 * static_cast<uint64_t>(steps.size()));
 
-    // Step 5: Apply product-form update etas (in basis-position space).
-    if (!forrest_tomlin_) {
-        applyFTSparse(rhs, pattern);
-    }
+    // Step 5: Apply product-form update etas (in basis-position space). The
+    // Forrest-Tomlin update leaves some only after markForRollback().
+    applyFTSparse(rhs, pattern);
 }
 
 void SparseLU::ftranMixed(std::span<Real> rhs) const {
@@ -4164,9 +4165,7 @@ void SparseLU::btranSparse(std::span<Real> rhs, std::vector<Index>& pattern) con
     // y = P^T * L^{-T} * U^{-T} * Q^T * (E_1^{-T} * ... * E_n^{-T} * c).
 
     // Step 1: Apply FT etas transpose in reverse (in basis-position space).
-    if (!forrest_tomlin_) {
-        applyFTTransposeSparse(rhs, pattern);
-    }
+    applyFTTransposeSparse(rhs, pattern);
 
     // Step 2: w = Q^T * rhs, moving it out of rhs. w[step] = rhs[col_perm[step]].
     if (static_cast<Index>(solve_work_.size()) < dim_) {
@@ -4196,7 +4195,8 @@ void SparseLU::btranSparse(std::span<Real> rhs, std::vector<Index>& pattern) con
         // The drop tolerance is absolute: under a right-hand side below 1 it
         // would take more out of U^-T e_p than that, so such a row is not
         // kept and the update computes its own.
-        if (unit_step >= 0 && (solve_drop_tol_ == 0.0 || std::abs(unit_val) >= 1.0)) {
+        if (unit_step >= 0 && !factors_frozen_ &&
+            (solve_drop_tol_ == 0.0 || std::abs(unit_val) >= 1.0)) {
             const Real scale = 1.0 / unit_val;
             ep_idx_.clear();
             ep_val_.clear();
@@ -4392,7 +4392,7 @@ void SparseLU::updateFromFtranColumn(Index pivot_pos, std::span<const Real> tran
         sparse_epoch_[static_cast<std::size_t>(i)] = sparse_epoch_id_;
     }
 #endif
-    if (forrest_tomlin_) {
+    if (forrest_tomlin_ && !factors_frozen_) {
         updateForrestTomlin(pivot_pos, transformed_col, pattern, spike);
         return;
     }
@@ -4418,9 +4418,10 @@ void SparseLU::updateFromFtranColumn(Index pivot_pos, std::span<const Real> tran
     // Row-wise bookkeeping (see ft_row_head_). The eta holds no entry at its
     // own pivot position, so the pivot's row head is the same before and
     // after its entries are added.
-    const Index eta = num_updates_;
+    const Index eta = numProductEtas();
     const auto pivot_sz = static_cast<std::size_t>(pivot_pos);
     ft_prev_pivot_.push_back(ft_last_pivot_[pivot_sz]);
+    eta_serials_.push_back(++last_eta_serial_);
     ft_pivot_head_.push_back(ft_row_head_[pivot_sz]);
     ft_last_pivot_[pivot_sz] = eta;
 
@@ -4490,13 +4491,20 @@ void SparseLU::updateFromFtranColumn(Index pivot_pos, std::span<const Real> tran
 }
 
 bool SparseLU::rollBackUpdates(const UpdateMark& mark) {
-    // A Forrest-Tomlin update moves factor_gen_ too.
     if (mark.factor_gen != factor_gen_ || mark.num_updates > num_updates_) {
+        return false;
+    }
+    // The updates since the mark are all product-form. After a return to an
+    // older mark the count alone could name another branch's etas.
+    const Index marked_etas = numProductEtas() - (num_updates_ - mark.num_updates);
+    if (marked_etas > 0 &&
+        eta_serials_[static_cast<std::size_t>(marked_etas) - 1] != mark.last_eta) {
         return false;
     }
     work_.count(static_cast<uint64_t>(num_updates_ - mark.num_updates));
     while (num_updates_ > mark.num_updates) {
-        const auto u = static_cast<std::size_t>(--num_updates_);
+        --num_updates_;
+        const auto u = ft_pivot_pos_.size() - 1;
         const auto first = static_cast<std::size_t>(ft_start_[u]);
         work_.count(static_cast<uint64_t>(ft_index_.size() - first));
         // Newest entry first, so each is its row's head when it goes.
@@ -4521,6 +4529,7 @@ bool SparseLU::rollBackUpdates(const UpdateMark& mark) {
 
         ft_last_pivot_[static_cast<std::size_t>(ft_pivot_pos_[u])] = ft_prev_pivot_[u];
         ft_prev_pivot_.pop_back();
+        eta_serials_.pop_back();
         ft_pivot_head_.pop_back();
         ft_pivot_pos_.pop_back();
         ft_pivot_val_.pop_back();
@@ -4967,8 +4976,9 @@ SparseLU::RefactorReason SparseLU::refactorReason() const {
     // storm that is a net slowdown (see kCostRefactorMaxDim docs).
     //
     // Under the Forrest-Tomlin update the cost is the row etas plus what U
-    // grew by since factorize(), and the trigger acts at every dim (#544).
-    // An FT update adds a spike and a row eta, not a whole column, so the
+    // grew by since factorize(), plus the column etas made after a
+    // markForRollback(), and the trigger acts at every dim (#544).
+    // An FT update into U adds a spike and a row eta, not a whole column, so the
     // 2x ratio is not reached as easily. The base also counts U's diagonal,
     // dim_: without it, a near-slack basis, whose L and off-diagonal U are
     // almost empty, would reach the ratio every few updates. That would be
@@ -4982,10 +4992,11 @@ SparseLU::RefactorReason SparseLU::refactorReason() const {
         const uint64_t base_cost = static_cast<uint64_t>(eta_index_.size()) +
                                    static_cast<uint64_t>(u_nnz_base_) +
                                    (forrest_tomlin_ ? static_cast<uint64_t>(dim_) : 0);
-        const uint64_t ft_cost =
-            forrest_tomlin_ ? static_cast<uint64_t>(fr_index_.size()) +
-                                  static_cast<uint64_t>(std::max<Index>(0, u_nnz_ - u_nnz_base_))
-                            : static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_;
+        uint64_t ft_cost = static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_;
+        if (forrest_tomlin_) {
+            ft_cost += static_cast<uint64_t>(fr_index_.size()) +
+                       static_cast<uint64_t>(std::max<Index>(0, u_nnz_ - u_nnz_base_));
+        }
         if (base_cost > 0 && ft_cost > 2 * base_cost) {
             return RefactorReason::UpdateCost;
         }

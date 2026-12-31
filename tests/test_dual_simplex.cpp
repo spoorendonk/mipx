@@ -563,7 +563,7 @@ TEST_CASE("DualSimplex: refactorizations are counted by trigger", "[dual_simplex
 }
 
 // Defined with the Forrest-Tomlin tests below.
-static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols);
+static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols, Real density = 0.3);
 static LpProblem buildBlockDiagonalLP(Index num_blocks, Index cols_per_block);
 
 TEST_CASE("DualSimplex: the work refactor ratio reaches the LU", "[dual_simplex][refactor]") {
@@ -2200,7 +2200,7 @@ TEST_CASE("DualSimplex: the warm box phase 1 is skipped when flips settle the wa
     // The same re-solve with columns that no lacking bound makes dual infeasible:
     // a boxed pair (0 <= x <= 1, d = -0.8), which a bound flip settles, and an
     // unattractive lower-only pair (cost 3, d = 1). The option changes
-    // nothing.
+    // nothing, and its check adds one look at each nonbasic (#1145).
     const std::vector<Index> starts = {0, 2};
     const std::vector<Index> indices = {0, 1, 2, 3};
     const std::vector<Real> values(4, 1.0);
@@ -2209,12 +2209,15 @@ TEST_CASE("DualSimplex: the warm box phase 1 is skipped when flips settle the wa
     const std::vector<Real> upper = {1.0, kInf};
     Int iterations[2] = {0, 0};
     Real objective[2] = {0.0, 0.0};
+    std::uint64_t ticks[2] = {0, 0};
+    std::uint64_t nonbasics = 0;
     for (const bool warm_box : {false, true}) {
         CAPTURE(warm_box);
         DualSimplexSolver solver;
         solver.setVerbose(false);
         auto opts = solver.getOptions();
         opts.warm_box_phase1 = warm_box;
+        opts.actual_work_counter = true;
         solver.setOptions(opts);
         solver.load(singletonCover());
         REQUIRE(solver.solve().status == Status::Optimal);
@@ -2225,9 +2228,12 @@ TEST_CASE("DualSimplex: the warm box phase 1 is skipped when flips settle the wa
         CHECK(solver.getDegeneracyStats().box_phase1_iterations == 0);
         iterations[warm_box ? 1 : 0] = result.iterations;
         objective[warm_box ? 1 : 0] = result.objective;
+        ticks[warm_box ? 1 : 0] = solver.getActualWorkStats().ticks();
+        nonbasics = static_cast<std::uint64_t>(solver.numCols());
     }
     CHECK(iterations[0] == iterations[1]);
     CHECK(objective[0] == objective[1]);
+    CHECK(ticks[1] - ticks[0] == nonbasics);
 }
 
 // The stall-triggered cost perturbation (#427) on a warm start. A covering
@@ -3556,7 +3562,7 @@ TEST_CASE("DualSimplex: BFRT hygiene caps preserve correctness", "[dual_simplex]
 // feasible and both structurals and logicals have two finite bounds to flip
 // between. Coefficients and costs come from a fixed LCG, so the instance is
 // the same on every run.
-static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols) {
+static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols, Real density) {
     LpProblem lp;
     lp.name = "boxed_ranged";
     lp.sense = Sense::Minimize;
@@ -3582,7 +3588,7 @@ static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols) {
     for (Index i = 0; i < num_rows; ++i) {
         Real activity = 0.0;
         for (Index j = 0; j < num_cols; ++j) {
-            if (next() < 0.3) {
+            if (next() < density) {
                 const Real a = 6.0 * next() - 3.0;
                 values.push_back(a);
                 col_indices.push_back(j);
@@ -3831,7 +3837,7 @@ TEST_CASE("DualSimplex: the flip counters agree with the adaptive Harris count",
 
 TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's optimum",
           "[dual_simplex][row_price]") {
-    const auto lp = buildBoxedRangedLP(40, 120);
+    const auto lp = buildBoxedRangedLP(200, 600, 0.02);
     for (const bool dse : {false, true}) {
         for (const bool ft : {false, true}) {
             DualSimplexOptions opts;
@@ -3863,13 +3869,23 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
             CHECK(reference.getRowPriceStats().nonbasic_row_builds == 0);
             REQUIRE(solver.getRefactorStats().update_limit > 0);
             CHECK(solver.getRowPriceStats().nonbasic_row_builds == 1);
+
+            // A pass that prices one row does not build the copy (#1145).
+            DualSimplexSolver brief;
+            brief.setOptions(opts);
+            brief.load(lp);
+            brief.setIterationLimit(1);
+            REQUIRE(brief.solve().status == Status::IterLimit);
+            const auto& price = brief.getRowPriceStats();
+            CHECK(price.sparse_assemblies + price.dense_assemblies > 0);
+            CHECK(price.nonbasic_row_builds == 0);
         }
     }
 }
 
 TEST_CASE("DualSimplex: the untracked row price keeps the tracked one's path",
           "[dual_simplex][row_price]") {
-    const auto lp = buildBoxedRangedLP(40, 120);
+    const auto lp = buildBoxedRangedLP(200, 600, 0.02);
     for (const bool nonbasic_only : {false, true}) {
         INFO("nonbasic_only " << nonbasic_only);
         const auto solve = [&](bool untracked) {
@@ -3884,6 +3900,7 @@ TEST_CASE("DualSimplex: the untracked row price keeps the tracked one's path",
             REQUIRE(result.status == Status::Optimal);
             REQUIRE(result.iterations > 0);
             CHECK((solver.getRowPriceStats().untracked_assemblies > 0) == untracked);
+            REQUIRE((solver.getRowPriceStats().nonbasic_row_builds > 0) == nonbasic_only);
             return std::tuple(result.iterations, result.objective, solver.getPrimalValues());
         };
         // The same values listed in another order (#894): this LP has no tie
@@ -3897,7 +3914,7 @@ TEST_CASE("DualSimplex: the row price counts the structurals the HiGHS fallback 
     // #840: the nonbasic-only assembly counts them as it goes; the full scan's
     // row has basic columns too, so the rule walks it and leaves them out.
     using Access = mipx::test::DualSimplexPricingAccess;
-    const auto lp = buildBoxedRangedLP(40, 120);
+    const auto lp = buildBoxedRangedLP(200, 600, 0.02);
     for (const bool force_dense : {false, true}) {
         INFO("force_dense " << force_dense);
         DualSimplexOptions opts;
@@ -3912,6 +3929,7 @@ TEST_CASE("DualSimplex: the row price counts the structurals the HiGHS fallback 
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
             REQUIRE(Access::dseActive(solver));
+            REQUIRE((solver.getRowPriceStats().nonbasic_row_builds > 0) == nonbasic_only);
             return result.iterations;
         };
         DualSimplexSolver walked;
@@ -3927,14 +3945,18 @@ TEST_CASE("DualSimplex: the nonbasic row copy is rebuilt for a basis no pivot ma
           "[dual_simplex][row_price]") {
     // #816: the copy outlives a factorization, but not a restart, which puts
     // the crash basis in mid-solve. Every pivot counts as degenerate here, so
-    // the restart comes after a set number of them.
-    const auto lp = buildBoxedRangedLP(40, 120);
+    // the restart comes after a set number of them: enough to build the copy
+    // first (#1145). A factorization would count them anew, so none may fall
+    // due before: the product form has no cost trigger on this many rows.
+    const auto lp = buildBoxedRangedLP(300, 900, 0.02);
     DualSimplexOptions opts;
     opts.enable_stall_restart = true;
-    opts.stall_restart_pivots = 15;
+    opts.stall_restart_pivots = 300;
     opts.stall_restart_max_restarts = 1;
     opts.adaptive_refactor_degenerate_pivot_tol = 1e30;
     opts.enable_adaptive_refactorization = false;
+    opts.lu_forrest_tomlin = false;
+    opts.lu_update_limit = 5000;
     opts.row_price_nonbasic_only = false;
     DualSimplexSolver reference;
     reference.setVerbose(false);
@@ -5428,10 +5450,6 @@ TEST_CASE("DualSimplex: actual_work_counter hands out every LU tick, per solve",
     DualSimplexSolver solver;
     solver.setVerbose(false);
     DualSimplexOptions opts;
-    // The warm box check (#664, on since #774) prices with the factors the
-    // previous solve left: after the cold solve they differ from those a warm
-    // one leaves, and so would the second and third solves' ticks.
-    opts.warm_box_phase1 = false;
     opts.actual_work_counter = true;
     solver.setOptions(opts);
     solver.load(lp);
@@ -6326,6 +6344,8 @@ TEST_CASE("DualSimplex: a solve from a kept basis ends as one from the basis alo
     REQUIRE(kept);
     Int kept_refactors = 0;
     Int fresh_refactors = 0;
+    Int returns = 0;
+    Int return_refactors = 0;
     bool solve_refactorized = false;
     for (const Index j : columns) {
         for (const Real fixed : {0.0, 1.0}) {
@@ -6345,21 +6365,27 @@ TEST_CASE("DualSimplex: a solve from a kept basis ends as one from the basis alo
             CHECK(solver.basisStartStats().kept_factors);
             CHECK(refactors.start == 0);
             // The return factorizes only if the LU could not go back: after a
-            // solve that factorized, or updated a Forrest-Tomlin LU.
-            CHECK(refactors.edits <= 1);
-            if (!options.lu_forrest_tomlin) {
-                CHECK(refactors.edits == (solve_refactorized ? 1 : 0));
-            }
+            // solve that factorized.
+            CHECK(refactors.edits == (solve_refactorized ? 1 : 0));
             solve_refactorized = refactors.total() > refactors.edits;
             kept_refactors += refactors.total();
+            ++returns;
+            return_refactors += refactors.edits;
             solver.setColBounds(j, 0.0, 1.0);
 
             REQUIRE(got.status == want.status);
             CHECK_THAT(got.objective, WithinAbs(want.objective, 1e-6));
         }
     }
-    if (!options.lu_forrest_tomlin && options.lu_update_limit == 0) {
-        CHECK(kept_refactors < fresh_refactors);
+    if (options.lu_update_limit == 0) {
+        // Many returns only roll the updates back.
+        CHECK(return_refactors < returns);
+        // Over Forrest-Tomlin factors the total need not fall: the updates
+        // after a mark append whole columns, so here half the solves reach the
+        // update cost trigger, which updates in place never do.
+        if (!options.lu_forrest_tomlin) {
+            CHECK(kept_refactors < fresh_refactors);
+        }
     }
 
     // Back at the node's own bounds, its optimum stands.

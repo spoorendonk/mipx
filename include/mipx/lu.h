@@ -127,14 +127,19 @@ public:
         Index num_updates = 0;
         uint64_t update_solve_work = 0;
         Real max_u_entry = 0.0;
+        uint64_t last_eta = 0;  // eta_serials_ of its newest product-form eta
     };
-    [[nodiscard]] UpdateMark markUpdates() const {
-        return {factor_gen_, num_updates_, update_solve_work_, max_u_entry_};
+    /// Marks the factors as they are. A Forrest-Tomlin update overwrites U, so
+    /// from here to the next factorize() updates are product-form etas over
+    /// the updated factors, as over HiGHS's frozen bases.
+    [[nodiscard]] UpdateMark markForRollback() {
+        factors_frozen_ = true;
+        return {factor_gen_, num_updates_, update_solve_work_, max_u_entry_,
+                eta_serials_.empty() ? 0 : eta_serials_.back()};
     }
-    /// Drops the product-form updates made since `mark`, so that the solves
-    /// give what they gave there, bit for bit. False, with the factors as they
-    /// were, if they cannot go back: they were refactorized since, or took a
-    /// Forrest-Tomlin update, which overwrites U.
+    /// Drops the updates made since `mark`, so that the solves give what they
+    /// gave there, bit for bit. False, with the factors as they were, if they
+    /// were refactorized since, or rolled back past `mark` and updated anew.
     [[nodiscard]] bool rollBackUpdates(const UpdateMark& mark);
 
     /// Forrest-Tomlin update (#543), opt-in, from the next factorize(): an
@@ -147,7 +152,8 @@ public:
     static constexpr Index kFtURowSpare = 5;
     void setForrestTomlin(bool enable) { forrest_tomlin_enabled_ = enable; }
     [[nodiscard]] bool forrestTomlinEnabled() const { return forrest_tomlin_enabled_; }
-    /// Whether the current factors take Forrest-Tomlin updates.
+    /// Whether the current factors are in Forrest-Tomlin form. Updates after a
+    /// markForRollback() are product-form all the same.
     [[nodiscard]] bool forrestTomlin() const { return forrest_tomlin_; }
     /// Test-only: fail the next Forrest-Tomlin update's stability check.
     void failNextFtStabilityCheckForTesting() { ft_force_unstable_ = true; }
@@ -833,6 +839,10 @@ private:
     // position when u was added: the newest entry there of an eta before u.
     std::vector<Index> ft_last_pivot_;
     std::vector<Index> ft_prev_pivot_;
+    // Per product-form eta, a number no other one of this object ever has: a
+    // mark's newest eta still in its place means the etas below are the mark's.
+    std::vector<uint64_t> eta_serials_;
+    uint64_t last_eta_serial_ = 0;
     std::vector<Index> ft_pivot_head_;
     // Per-eta dot products accumulated by applyFTTransposeByRow.
     mutable std::vector<Real> ft_acc_;
@@ -842,6 +852,10 @@ private:
     // fr_start_[r+1]), in elimination-step space.
     bool forrest_tomlin_enabled_ = false;
     bool forrest_tomlin_ = false;
+    // Set by markForRollback() until the next factorize(): U takes no update.
+    bool factors_frozen_ = false;
+    // The product-form etas, all of num_updates_ but under Forrest-Tomlin.
+    [[nodiscard]] Index numProductEtas() const { return static_cast<Index>(ft_pivot_pos_.size()); }
     std::vector<Index> fr_start_;
     std::vector<Index> fr_index_;
     std::vector<Real> fr_value_;

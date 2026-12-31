@@ -683,6 +683,9 @@ struct DualSimplexOptions {
     // order of the row's support among them are those of the full scan; the
     // support's size, which the sparse candidate scan and the row price's
     // own kernel switch read, is not, so the path can differ.
+    // A pass prices full rows until the copy would have saved the entries that
+    // building it passes over, less its upkeep at each pivot, so a short solve
+    // does not build it (#1145).
     // On by default (#609).
     bool row_price_nonbasic_only = true;
     // Where the last rows were dense (kRowPriceUntrackedMinDensity), add the
@@ -884,12 +887,13 @@ public:
     /// Nothing without a basis, or if it cannot be factorized.
     [[nodiscard]] std::optional<KeptBasis> keepBasis();
     /// Installs `kept` again, as setBasis() would, and starts the next solve()
-    /// from its factors rather than factorizing: the product-form updates made
-    /// since are rolled back. Where the LU cannot go back (a factorization or a
-    /// Forrest-Tomlin update since), it factorizes `kept` once, and `kept` then
-    /// marks those factors. With `keep_weights` that solve also starts from the
-    /// kept pricing weights, else from 1. False, changing nothing, if the
-    /// model was loaded or had rows or columns added or removed since.
+    /// from its factors rather than factorizing: the updates made since are
+    /// rolled back. Where the LU cannot go back (a factorization since, or a
+    /// return to an older kept basis and pivots from there), it factorizes
+    /// `kept` once, and `kept` then marks those factors. With `keep_weights`
+    /// that solve also starts from the kept pricing weights, else from 1.
+    /// False, changing nothing, if the model was loaded or had rows or columns
+    /// added or removed since.
     bool returnToBasis(KeptBasis& kept, bool keep_weights);
     /// Hands over the count of factorizations that keepBasis(), returnToBasis()
     /// and the edit calls made since the last solve(), which would else be in
@@ -1552,11 +1556,9 @@ private:
     // some column lacks: a lower-only column with c_j < 0, an upper-only one
     // with c_j > 0, or a free one with c_j != 0.
     bool allSlackBasisNeedsBoxPhase1() const;
-    // The same test on the current warm basis, every nonbasic variable
-    // priced from its factors (refactorized first when there are none).
-    // False when the basis cannot be factorized: the main pass then deals
-    // with it as without the box pass.
-    bool warmBasisNeedsBoxPhase1(const Deadline& deadline);
+    // The same test on reduced_cost_, which a warm main pass has computed when
+    // it starts.
+    bool reducedCostsNeedBoxPhase1();
     // Re-solve a refuted verdict in the model's units from its basis
     // (#307, #306, #305). Checked skips a check already passed by the warm
     // verdict. Refuted requires verification before replacing the warm point.
@@ -1662,6 +1664,12 @@ private:
     // pass's basis but is still the cold solve, so it perturbs its costs
     // afresh.
     bool box_phase1_main_pass_ = false;
+    // Pending makes a warm main pass test its first reduced costs; Needed is
+    // its answer that the box pass has to run first. It then returned without
+    // a pivot, and start_factored_ gives the box pass its factors.
+    enum class WarmBoxCheck : std::uint8_t { Off, Pending, Needed };
+    WarmBoxCheck warm_box_check_ = WarmBoxCheck::Off;
+    bool start_factored_ = false;
     // Set for the box pass itself. Its cost perturbation is sized and signed
     // by the true bounds (box_true_*, valid only then), as HiGHS's
     // initialiseCost is, and it stops at the perturbed optimum rather than

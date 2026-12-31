@@ -1693,60 +1693,13 @@ bool DualSimplexSolver::allSlackBasisNeedsBoxPhase1() const {
     return false;
 }
 
-bool DualSimplexSolver::warmBasisNeedsBoxPhase1(const Deadline& deadline) {
-    // The factors a solve leaves describe its basis_, and an edit that
-    // changes the basis matrix (addRows, setBasis) drops them; addCols keeps
-    // them, as the basic columns are unchanged.
-    // Otherwise it factorizes, counted as a start; the pass then counts its
-    // own start too.
-    lapWork(ActualWorkStats::Other);
-    if (!factors_available_ || lu_.dimension() != num_rows_) {
-        try {
-            const bool factored =
-                buildBasisMatrixSource(deadline) && refactorize(deadline, &RefactorStats::start);
-            lapWork(ActualWorkStats::Rebuild);
-            if (!factored) {
-                return false;
-            }
-        } catch (const std::runtime_error&) {
-            // A singular basis: the main pass's own factorization repairs it.
-            lapWork(ActualWorkStats::Rebuild);
-            factors_available_ = false;
-            return false;
-        }
-    }
-    std::vector<Real> y(static_cast<std::size_t>(num_rows_), 0.0);
-    for (Index i = 0; i < num_rows_; ++i) {
-        y[static_cast<std::size_t>(i)] = varCost(basis_[i]);
-    }
-    lu_.btran(y);
-    // Charge: as computeDuals, each variable, the rows and the nonbasic
-    // structurals' columns priced.
-    std::uint64_t visited =
-        static_cast<std::uint64_t>(numVars()) + 2 * static_cast<std::uint64_t>(num_rows_);
-    bool needs = false;
-    for (Index k : nonbasic_) {
-        Real d = 0.0;
-        if (k < num_cols_) {
-            d = obj_[k];
-            const auto cv = matrix_.col(k);
-            visited += static_cast<std::uint64_t>(cv.size());
-            for (Index p = 0; p < cv.size(); ++p) {
-                d -= y[static_cast<std::size_t>(cv.indices[p])] * cv.values[p];
-            }
-        } else {
-            d = y[static_cast<std::size_t>(k - num_cols_)];
-        }
-        const bool has_lower = varLower(k) != -kInf;
-        const bool has_upper = varUpper(k) != kInf;
-        if ((!has_upper && d < -kDualTol) || (!has_lower && d > kDualTol)) {
-            needs = true;
-            break;
-        }
-    }
-    chargeWork(ActualWorkStats::Rebuild, visited);
-    lapWork(ActualWorkStats::Rebuild);
-    return needs;
+bool DualSimplexSolver::reducedCostsNeedBoxPhase1() {
+    // Charge: the nonbasics.
+    chargeWork(ActualWorkStats::Rebuild, nonbasic_.size());
+    return std::ranges::any_of(nonbasic_, [&](Index k) {
+        const Real d = reduced_cost_[k];
+        return (d < -kDualTol && varUpper(k) == kInf) || (d > kDualTol && varLower(k) == -kInf);
+    });
 }
 
 void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
@@ -1805,10 +1758,16 @@ void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
 // This is HiGHS's warm dual, which enters dual phase 1 whenever dual
 // infeasibilities remain after its flips (HEkkDual::solve).
 LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool warm) {
+    double start_work = 0.0;
     if (warm) {
-        if (!warmBasisNeedsBoxPhase1(deadline)) {
-            return solveFromCurrentBasis(deadline);
+        // The main pass checks the reduced costs it starts from and, if they
+        // ask for the box pass, returns before its first pivot.
+        warm_box_check_ = WarmBoxCheck::Pending;
+        const LpResult start = solveFromCurrentBasis(deadline);
+        if (std::exchange(warm_box_check_, WarmBoxCheck::Off) != WarmBoxCheck::Needed) {
+            return start;
         }
+        start_work = start.work_units;
     } else {
         // The crash passes, off by default, can move the start off the
         // all-slack basis the check prices; with either on, the box pass
@@ -1894,8 +1853,7 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
         // reconcileNonbasicStatus, nonbasics would sit at zero (free ones at
         // -1000), and a start whose only dual infeasibilities are logicals,
         // which the cost shifts never cover, would end the pass at once.
-        // The check left the factors of this basis.
-        computeDuals();
+        // The main pass's start left them in reduced_cost_.
         for (Index k : nonbasic_) {
             const bool structural = k < num_cols_;
             const Index i = k - num_cols_;
@@ -1918,6 +1876,7 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
     options_.enable_bfrt = true;
 
     const Int iter_limit = iter_limit_;
+    start_factored_ = warm;  // set here, where no throw can leave it to a later pass
     const LpResult box = solveFromCurrentBasis(deadline);
     restore();
     degeneracy_stats_.box_phase1_iterations = box.iterations;
@@ -1967,7 +1926,7 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
     box_phase1_main_pass_ = false;
     iter_limit_ = iter_limit;
     res.iterations += box.iterations;
-    res.work_units += box.work_units;
+    res.work_units += box.work_units + start_work;
     iterations_ = res.iterations;
     return res;
 }
@@ -3095,15 +3054,20 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
 LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     dual_ray_.clear();
     primal_ray_.clear();
+    // Taken here, so that no exit leaves it to a later pass.
+    const bool check_box_phase1 =
+        std::exchange(warm_box_check_, WarmBoxCheck::Off) == WarmBoxCheck::Pending;
     if (!loaded_) {
         return {Status::Error, 0.0, 0};
     }
     iterations_ = 0;
     // returnToBasis()'s factors (#890) are those of [A | -I] as it is.
-    const bool kept_start = std::exchange(kept_start_, false) && has_basis_ && factors_available_ &&
-                            lu_.dimension() == num_rows_;
+    const bool factors_usable = has_basis_ && factors_available_ && lu_.dimension() == num_rows_;
+    const bool kept_start = std::exchange(kept_start_, false) && factors_usable;
+    // So are those the main pass left when it asked for this box pass.
+    const bool factored_start = std::exchange(start_factored_, false) && factors_usable;
     // Rebuild augmented matrix as [A | -I] for correct basis representation.
-    if (kept_start ? deadline.passed() : !buildBasisMatrixSource(deadline)) {
+    if (kept_start || factored_start ? deadline.passed() : !buildBasisMatrixSource(deadline)) {
         if (!has_basis_) {
             dropBasis();
         }
@@ -3693,8 +3657,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // Barrier crossover can request lower fill for its warm start. Later
     // simplex refactorizations use the usual pivot search.
     basis_start_stats_.kept_factors |= kept_start;
-    const bool start_factored = kept_start || factorBasis(&RefactorStats::start);
-    if (kept_start) {
+    const bool start_factored = kept_start || factored_start || factorBasis(&RefactorStats::start);
+    if (kept_start || factored_start) {
         putBacktrackingBasis();
     }
     lu_.setLowFillPivotSearch(false);
@@ -3711,6 +3675,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // Compute primal and dual values from the basis.
     computePrimals();
     computeDuals();
+    // A crash basis that replaced a singular one goes on without the box pass.
+    if (check_box_phase1 && !basis_start_stats_.singular_recovery && reducedCostsNeedBoxPhase1()) {
+        warm_box_check_ = WarmBoxCheck::Needed;
+        kept_start_ = kept_start;
+        lapWork(ActualWorkStats::Rebuild);
+        work_.add(lu_.workUnits());
+        lu_.resetWorkUnits();
+        actual_lu_mark_ = 0;
+        return {status_, 0.0, 0, work_.units() - work_at_start};
+    }
 
     // Determine initial pricing strategy.
     // If auto-fallback previously switched to Devex, stay on Devex.
@@ -4475,7 +4449,47 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // factorization, so the first use after one checks the copy's nonbasic
     // set, its mask, and rebuilds only if it is not the basis's: a
     // factorization alone leaves the copy valid (#816).
+    // The first build waits until the copy would have saved what a build costs
+    // (#1145), as a node LP of a few pivots never earns one back: a full row
+    // counts the basic columns' share of its entries, and a pivot takes off
+    // the copy's upkeep. All in entries passed over, as the work is charged.
     NonbasicRowMatrix nonbasic_rows;
+    const std::uint64_t nonbasic_rows_build_work =
+        2 * static_cast<std::uint64_t>(matrix_.numNonzeros());
+    Real nonbasic_rows_saving = 0.0;
+    // The basic columns' entries: counted once a factorization, as one can put
+    // in another basis, and moved by the pivots in between.
+    std::int64_t basic_entries = 0;
+    uint64_t basic_entries_serial = 0;
+    const auto columnEntries = [&](Index var) {
+        return var < num_cols_ ? static_cast<std::int64_t>(matrix_.col(var).size()) : 0;
+    };
+    const auto creditFullRows = [&](std::uint64_t entries) {
+        if (basic_entries_serial != factorization_serial_) {
+            basic_entries_serial = factorization_serial_;
+            basic_entries = 0;
+            for (const Index var : basis_) {
+                basic_entries += columnEntries(var);
+            }
+            chargeWork(ActualWorkStats::RowPrice, static_cast<std::uint64_t>(num_rows_));
+        }
+        nonbasic_rows_saving += static_cast<Real>(basic_entries) * static_cast<Real>(entries) /
+                                static_cast<Real>(std::max<Index>(matrix_.numNonzeros(), 1));
+    };
+    // At most the entries that makeBasic or makeNonbasic passes over.
+    const auto nonbasicRowsUpkeep = [&](Index var) {
+        std::uint64_t entries = 0;
+        if (var < num_cols_) {
+            for (const Index i : matrix_.col(var).indices) {
+                entries += static_cast<std::uint64_t>(matrix_.row(i).size());
+            }
+            chargeWork(ActualWorkStats::RowPrice,
+                       static_cast<std::uint64_t>(matrix_.col(var).size()));
+        }
+        return static_cast<Real>(entries);
+    };
+    // Whether pivot_row_alpha was last assembled over the nonbasics only.
+    bool pivot_row_nonbasic_only = false;
     std::vector<char> nonbasic_rows_mask;
     bool nonbasic_rows_built = false;
     uint64_t nonbasic_rows_serial = 0;
@@ -4498,8 +4512,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             if (!same_set) {
                 nonbasic_rows.build(matrix_, nonbasic_rows_mask);
                 ++row_price_stats_.nonbasic_row_builds;
-                chargeWork(ActualWorkStats::RowPrice,
-                           2 * static_cast<std::uint64_t>(matrix_.numNonzeros()));
+                chargeWork(ActualWorkStats::RowPrice, nonbasic_rows_build_work);
             }
             nonbasic_rows_built = true;
             nonbasic_rows_serial = factorization_serial_;
@@ -4508,7 +4521,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     };
     // At a pivot, after nonbasic_pos_ has the swap.
     const auto pivotNonbasicRows = [&](Index entering, Index leaving) {
-        if (!options_.row_price_nonbasic_only || !nonbasicRowsCurrent()) {
+        if (!options_.row_price_nonbasic_only) {
+            return;
+        }
+        if (!nonbasic_rows_built) {
+            basic_entries += columnEntries(entering) - columnEntries(leaving);
+            nonbasic_rows_saving =
+                std::max(0.0, nonbasic_rows_saving - nonbasicRowsUpkeep(entering) -
+                                  nonbasicRowsUpkeep(leaving));
+            return;
+        }
+        if (!nonbasicRowsCurrent()) {
             return;
         }
         lapWork(ActualWorkStats::DualUpdate);
@@ -4905,11 +4928,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // dense scan that resumes after it both count), plus each accumulated
         // row's nonzeros and its slack entry.
         uint64_t assembly_work = 0;
+        // The entries of the rows it adds up.
+        uint64_t row_entries = 0;
         // Over the nonbasic columns only (#549): each row's nonbasic part is
         // in its own order, so the sum is the full scan's, less the basic
         // columns' terms.
-        const NonbasicRowMatrix* nb_rows =
-            options_.row_price_nonbasic_only ? &nonbasicRows() : nullptr;
+        pivot_row_nonbasic_only =
+            options_.row_price_nonbasic_only &&
+            (nonbasic_rows_built ||
+             nonbasic_rows_saving >= static_cast<Real>(nonbasic_rows_build_work));
+        const NonbasicRowMatrix* nb_rows = pivot_row_nonbasic_only ? &nonbasicRows() : nullptr;
 
         auto accumulateRow = [&](Index i) {
             ++assembly_work;
@@ -4919,6 +4947,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
             assembly_work += static_cast<uint64_t>(rv.size()) + 1;
+            row_entries += static_cast<uint64_t>(rv.size());
             const std::size_t touched_before = pivot_row_alpha.touched().size();
             // Four entries at a time where the build has AVX2 (#857) or, with
             // MIPX_SIMD_ISA=neon, NEON (#933): the scalar loop's row and
@@ -4986,6 +5015,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 const auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
                 assembly_work += static_cast<uint64_t>(rv.size()) + 1;
+                row_entries += static_cast<uint64_t>(rv.size());
                 addScaledUntracked(alpha, rho_i, rv.indices, rv.values);
                 const Index slack = num_cols_ + i;
                 if (nb_rows == nullptr || nonbasic_pos_[slack] >= 0) {
@@ -5010,6 +5040,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         work_.count(static_cast<uint64_t>(matrix_.numNonzeros()));
         // The second counter always takes the assembly's own work.
         chargeWork(ActualWorkStats::RowPrice, assembly_work);
+        if (options_.row_price_nonbasic_only && !pivot_row_nonbasic_only) {
+            creditFullRows(row_entries);
+        }
         lapWork(ActualWorkStats::RowPrice);
         if (completed_sparse) {
             ++row_price_stats_.sparse_assemblies;
@@ -7900,8 +7933,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // of the support in the row price's. Dense for the nonbasics alone
             // is not enough where the basics are many times more.
             subtractRowStep(reduced_cost_.data(), pivot_row_alpha.data(),
-                            options_.row_price_nonbasic_only ? nullptr : nonbasic_pos_.data(),
-                            theta_d, kZeroTol, numVars());
+                            pivot_row_nonbasic_only ? nullptr : nonbasic_pos_.data(), theta_d,
+                            kZeroTol, numVars());
         } else {
             for (Index k : pivot_row_alpha.touched()) {
                 if (k == entering_var || nonbasic_pos_[k] < 0) {
@@ -8161,7 +8194,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // nonbasic-only row price has no others in the row, so its
                 // assembly counted them (#840).
                 std::size_t row_ap_count = 0;
-                if (options_.row_price_nonbasic_only) {
+                if (pivot_row_nonbasic_only) {
                     row_ap_count = pivot_row_structurals;
                 } else {
                     for (Index k : pivot_row_alpha.touched()) {
@@ -8974,7 +9007,7 @@ std::optional<DualSimplexSolver::KeptBasis> DualSimplexSolver::keepBasis() {
     kept.scaled_ = scaled_;
     kept.weight_resets_ = devex_reset_count_;
     kept.weights_dse_ = dse_active_;
-    kept.lu_mark_ = lu_.markUpdates();
+    kept.lu_mark_ = lu_.markForRollback();
     kept.structure_serial_ = structure_serial_;
     return kept;
 }
@@ -9019,7 +9052,7 @@ bool DualSimplexSolver::returnToBasis(KeptBasis& kept, bool keep_weights) {
         const bool source_current = factors_available_;
         factors_available_ = false;
         if (factorizeCurrentBasis(source_current)) {
-            kept.lu_mark_ = lu_.markUpdates();
+            kept.lu_mark_ = lu_.markForRollback();
         }
     }
     kept_start_ = factors_available_;
