@@ -196,31 +196,29 @@ struct DualSimplexOptions {
     // from, and in the crossover clean-ups (barrier, PDLP, mipx-solve's
     // folded LPs): that smoke measured neither.
     bool warm_box_phase1 = true;
-    // Exact DSE weights (m BTRANs, any m) at a warm start after the rows or
+    // Exact DSE weights (up to m BTRANs, any m) at a warm start after the rows or
     // columns changed (#774). HiGHS clears its weights at every such edit and
     // computes them exactly at the next solve from a basis that is not
-    // logical (HEkk::clear, HEkkDual::solve), after new columns too. Here
-    // addRows gives new rows unit weights and removeRows resets all of them,
-    // which underestimates them and can trip the Devex fallback. addCols
-    // leaves the basis matrix as it was, so its weights are a refresh: the
-    // kept ones are Goldfarb-Forrest updates, or units after a primal pivot
-    // dropped them. The smoke cited at warm_box_phase1 measured the four
-    // edits together.
+    // logical (HEkk::clear, HEkkDual::solve), after new columns too. Without
+    // this option new rows get unit weights and a removal of rows resets all
+    // of them, which underestimates them and can trip the Devex fallback. The
+    // smoke cited at warm_box_phase1 measured the four edits together.
     // Bound and cost changes keep the weights.
     // On the CommaLAB recordings (#471) with warm_box_phase1, grid9's warm
     // iterations went from 1.29x HiGHS's to 1.12x, planar150's from 1.46x to
-    // 1.10x. On by default with warm_box_phase1 (see there); off in mip().
+    // 1.10x, with all m rows recomputed. On by default with warm_box_phase1
+    // (see there); off in mip().
+    // Only the rows whose weight is not known to be exact are recomputed
+    // (#829; on eight CommaLAB sequences 0.97 of the CPU time of recomputing
+    // all m, #1146). An edit leaves most rows B^{-T} e_i as they were: addCols
+    // and the removal of nonbasic columns all of them, addRows the old rows,
+    // removeRows the rows kept once the removed rows' logicals are basic. A
+    // primal pivot or a basis swap made by an edit changes only the rows in
+    // its column's support. The kept weights are Goldfarb-Forrest updates of
+    // exact ones, so near exact.
+    // Without retain_dse_weights and dse_exact_pivot_weight every row is
+    // recomputed.
     bool warm_exact_dse_init = true;
-    // Under warm_exact_dse_init, recompute only the rows whose weight is not
-    // known to be exact (#829), not all m. An edit leaves most rows
-    // B^{-T} e_i as they were: addCols and the removal of nonbasic columns
-    // all of them, addRows the old rows, removeRows the rows kept once the
-    // removed rows' logicals are basic. A primal pivot or a basis swap made
-    // by an edit changes only the rows in its column's support. The kept
-    // weights are Goldfarb-Forrest updates of exact ones, so near exact.
-    // Needs retain_dse_weights and dse_exact_pivot_weight, without which
-    // every row is recomputed. Opt-in.
-    bool warm_exact_dse_reuse = false;
     // Bound flips in the dual ratio test on every LP, and the gate that holds
     // them back until the primal infeasibility is high or stalled. Unset, the
     // pricing strategy decides (#609): Auto has flips always on and no gate,
@@ -882,6 +880,7 @@ public:
         std::vector<BasisStatus> var_status_;
         std::vector<Real> weights_;
         std::vector<std::uint8_t> row_exact_;
+        bool scaled_ = false;
         Int weight_resets_ = 0;
         bool weights_dse_ = false;
         SparseLU::UpdateMark lu_mark_{};
@@ -1200,7 +1199,7 @@ public:
     struct DseInitStats {
         Int exact_inits = 0;
         std::int64_t computed_rows = 0;  // a BTRAN each
-        std::int64_t kept_rows = 0;      // warm_exact_dse_reuse (#829)
+        std::int64_t kept_rows = 0;      // known to be exact (#829)
     };
     [[nodiscard]] const DseInitStats& getDseInitStats() const { return dse_init_stats_; }
 
@@ -1780,7 +1779,7 @@ private:
     // warm_exact_dse_init, or initialized DSE weights after the edit
     // (warm_exact_dse_init, #774).
     bool structure_edited_ = false;
-    // warm_exact_dse_reuse (#829): by basis position, 1 where devex_weights_
+    // warm_exact_dse_init (#829): by basis position, 1 where devex_weights_
     // holds the row's DSE weight for the current basis, computed exactly and
     // since then carried by Goldfarb-Forrest updates; unlike
     // dse_weights_valid_, never 1 for a unit guess. Any size but num_rows_
@@ -1788,8 +1787,8 @@ private:
     // otherwise must clear it or the rows it touches.
     std::vector<std::uint8_t> dse_row_exact_;
     [[nodiscard]] bool reuseDseWeights() const {
-        return options_.warm_exact_dse_reuse && options_.warm_exact_dse_init &&
-               options_.retain_dse_weights && options_.dse_exact_pivot_weight;
+        return options_.warm_exact_dse_init && options_.retain_dse_weights &&
+               options_.dse_exact_pivot_weight;
     }
     [[nodiscard]] bool dseRowsTracked() const {
         return !dse_row_exact_.empty() &&

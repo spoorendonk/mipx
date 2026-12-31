@@ -4180,7 +4180,7 @@ TEST_CASE("DualSimplex: warm_exact_dse_init keeps an edit past a solve not on DS
     CHECK(max_rel_error < 1e-6);
 }
 
-TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still exact",
+TEST_CASE("DualSimplex: a warm start keeps only DSE weights that are still exact",
           "[dual_simplex][dse][warm]") {
     using Access = mipx::test::DualSimplexPricingAccess;
     // Dense rows, where a basis swap changes every row of B^{-1}, and
@@ -4191,11 +4191,12 @@ TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still e
 
     DualSimplexOptions opts;
     opts.pricing = PricingStrategy::SteepestEdge;
-    DualSimplexSolver reference;  // every row recomputed, the default
+    DualSimplexSolver reference;  // without them, every row is recomputed
     reference.setVerbose(false);
+    opts.retain_dse_weights = false;
     reference.setOptions(opts);
     reference.load(lp);
-    opts.warm_exact_dse_reuse = true;
+    opts.retain_dse_weights = true;
     DualSimplexSolver solver;
     solver.setVerbose(false);
     solver.setOptions(opts);
@@ -4239,6 +4240,24 @@ TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still e
     solveBoth();
     Index num_rows = lp.num_rows;
     Index num_cols = lp.num_cols;
+    // Attractive columns with no upper bound, which no flip settles, and no
+    // box dual phase 1: the re-solve takes primal pivots. The blocks' costs
+    // stay nonnegative and the ranged rows bound the dense LP's columns, so
+    // both LPs stay bounded.
+    const auto addAttractiveCols = [&]() {
+        opts.warm_box_phase1 = false;
+        solver.setOptions(opts);
+        opts.retain_dse_weights = false;
+        reference.setOptions(opts);
+        const std::vector<Index> starts = {0, 2, 4};
+        const std::vector<Index> indices = {0, 1, num_rows - 2, num_rows - 1};
+        const std::vector<Real> values = {1.0, 2.0, 1.0, 2.0};
+        const std::vector<Real> obj(2, blocks ? 0.1 : -5.0);
+        const std::vector<Real> lower = {0.0, 0.0};
+        const std::vector<Real> upper = {kInf, kInf};
+        solver.addCols(starts, indices, values, obj, lower, upper);
+        reference.addCols(starts, indices, values, obj, lower, upper);
+    };
 
     SECTION("addRows computes the new rows only") {
         const auto x = solver.getPrimalValues();
@@ -4271,22 +4290,7 @@ TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still e
     }
 
     SECTION("addCols computes none, and a primal pivot only marks what it changes") {
-        // Attractive columns with no upper bound, which no flip settles, and
-        // no box dual phase 1: the re-solve takes primal pivots. The blocks'
-        // costs stay nonnegative and the ranged rows bound the dense LP's
-        // columns, so both LPs stay bounded.
-        opts.warm_box_phase1 = false;
-        solver.setOptions(opts);
-        opts.warm_exact_dse_reuse = false;
-        reference.setOptions(opts);
-        const std::vector<Index> starts = {0, 2, 4};
-        const std::vector<Index> indices = {0, 1, num_rows - 2, num_rows - 1};
-        const std::vector<Real> values = {1.0, 2.0, 1.0, 2.0};
-        const std::vector<Real> obj(2, blocks ? 0.1 : -5.0);
-        const std::vector<Real> lower = {0.0, 0.0};
-        const std::vector<Real> upper = {kInf, kInf};
-        solver.addCols(starts, indices, values, obj, lower, upper);
-        reference.addCols(starts, indices, values, obj, lower, upper);
+        addAttractiveCols();
         CHECK(startAfterEdit().computed_rows == 0);
         solveBoth();
         REQUIRE(solver.getDegeneracyStats().primal_pivots > 0);
@@ -4304,6 +4308,20 @@ TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still e
             CHECK(stats.kept_rows > num_rows / 2);
         }
         solveBoth();
+    }
+
+    SECTION("without an edit, a start that lost its weights takes units on every row") {
+        addAttractiveCols();
+        solveBoth();
+        REQUIRE(solver.getDegeneracyStats().primal_pivots > 0);
+        REQUIRE(Access::dseWeights(solver).empty());
+
+        // The pivots left some rows known, and those take units too.
+        solver.setIterationLimit(0);
+        solver.solve();
+        CHECK(solver.getDseInitStats().exact_inits == 0);
+        const auto weights = Access::rowWeights(solver);
+        CHECK(std::ranges::all_of(weights, [](Real w) { return w == 1.0; }));
     }
 
     SECTION("removeCols computes what its basis swaps change") {
@@ -4343,10 +4361,6 @@ TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still e
         }
         solveBoth();
     }
-}
-
-TEST_CASE("DualSimplex: warm_exact_dse_reuse is opt-in", "[dual_simplex]") {
-    CHECK_FALSE(DualSimplexOptions{}.warm_exact_dse_reuse);
 }
 
 TEST_CASE("DualSimplex: the HiGHS fallback rule keeps accurate DSE on", "[dual_simplex][dse]") {

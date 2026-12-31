@@ -3796,7 +3796,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         ++dse_init_stats_.exact_inits;
         dse_init_stats_.computed_rows += num_rows_;
     };
-    // warm_exact_dse_reuse (#829): the same for the rows not known to be
+    // Under reuseDseWeights() (#829): the same for the rows not known to be
     // exact, by the BTRANs' patterns.
     auto exactDseWeightsOfStaleRows = [&]() {
         std::vector<Real> rho(static_cast<std::size_t>(num_rows_), 0.0);
@@ -3846,8 +3846,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                            (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
                             num_rows_ <= options_.dse_exact_init_max_dim);
         const bool reuse = reuseDseWeights();
-        if (reuse && !dseRowsTracked()) {
-            // Unit weights are exact at a basis of logicals.
+        if (reuse && (!exact || !dseRowsTracked())) {
+            // Every row starts at 1.0, also beside known ones: true weights
+            // among unit guesses would skew the pricing. Units are exact at a
+            // basis of logicals.
             const bool logicals =
                 std::ranges::all_of(basis_, [&](Index v) { return v >= num_cols_; });
             std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
@@ -3858,14 +3860,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             exactDseWeightsOfStaleRows();
         } else if (exact) {
             exactDseWeights();
-        } else if (reuse) {
-            // Approximate, but for the rows that are known.
-            for (Index i = 0; i < num_rows_; ++i) {
-                if (dse_row_exact_[i] == 0) {
-                    devex_weights_[i] = 1.0;
-                }
-            }
-        } else {
+        } else if (!reuse) {
             // Approximate: reset to 1.0 and let Goldfarb-Forrest converge.
             std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         }
@@ -8976,6 +8971,7 @@ std::optional<DualSimplexSolver::KeptBasis> DualSimplexSolver::keepBasis() {
     kept.var_status_ = var_status_;
     kept.weights_ = devex_weights_;
     kept.row_exact_ = dse_row_exact_;
+    kept.scaled_ = scaled_;
     kept.weight_resets_ = devex_reset_count_;
     kept.weights_dse_ = dse_active_;
     kept.lu_mark_ = lu_.markUpdates();
@@ -9003,6 +8999,10 @@ bool DualSimplexSolver::returnToBasis(KeptBasis& kept, bool keep_weights) {
         dse_row_exact_ = kept.row_exact_;
     } else {
         devex_weights_.assign(static_cast<std::size_t>(num_rows_), 1.0);
+        dse_row_exact_.clear();
+    }
+    if (kept.scaled_ != scaled_) {
+        // A clean-up dropped the scaling the kept weights are exact for.
         dse_row_exact_.clear();
     }
     devex_reset_count_ = keep_weights ? kept.weight_resets_ : 0;

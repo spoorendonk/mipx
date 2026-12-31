@@ -1388,9 +1388,9 @@ before the main pass. `--warm-exact-dse-init` and
 `--no-warm-exact-dse-init` (#774) set
 `DualSimplexOptions::warm_exact_dse_init` (on by default), again only for
 `dual-warm`: a warm solve after rows or columns were added or
-removed starts DSE pricing with exact weights, as HiGHS does.
-`--dual-option warm_exact_dse_reuse=on` (#829, off by default) has that start
-recompute only the weights the edit, or a primal pivot before it, changed.
+removed starts DSE pricing with exact weights, as HiGHS does, and
+recomputes only those not known to be exact (#829), such as the ones the edit,
+or a primal pivot before it, changed.
 Use separate replays to compare each option with
 the default. `--dual-stats-csv` writes one row per solve and dual arm to a
 separate file with these columns.
@@ -1531,8 +1531,8 @@ seq,arm,iterations,rebuild_s,pricing_s,row_solve_s,row_price_s,ratio_test_s,colu
 
 `weight_init_s` is the time of the DSE weight initializations. The last three
 columns (`DualSimplexSolver::DseInitStats`, #829) count the solve's exact
-ones, the rows they computed, at a BTRAN each, and the rows
-`warm_exact_dse_reuse` kept.
+ones, the rows they computed, at a BTRAN each, and the rows they kept, whose
+weight was known to be exact.
 
 It turns on `actual_work_counter` and `actual_work_times` for the dual arms.
 The counters leave the pivots unchanged, but reading the clock in every phase
