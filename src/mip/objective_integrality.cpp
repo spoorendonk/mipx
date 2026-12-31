@@ -1,14 +1,13 @@
 #include "mipx/objective_integrality.h"
 
+#include "implied_integers.h"
 #include "mipx/lp_problem.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <numeric>
 #include <optional>
-#include <span>
 #include <vector>
 
 namespace mipx {
@@ -32,10 +31,6 @@ constexpr Real kMaxCoefficient = 1e9;
 // coefficients' own rounding, sum |c_j - k_j s| max(|l_j|, |u_j|), as a share
 // of the margin pruneBound leaves (kLatticeMargin s).
 constexpr Real kMaxDriftShare = 0.1;
-
-bool isIntegralType(VarType type) {
-    return type == VarType::Integer || type == VarType::Binary || type == VarType::SemiInteger;
-}
 
 // The denominator of the first continued-fraction convergent of x > 0 within
 // kRationalTol of it, or 0 when none has a denominator up to kMaxDenominator.
@@ -115,120 +110,6 @@ namespace {
 struct CostedColumn {
     Index col;
     Real coef;  // |c_j|
-};
-
-// How a continuous column is known to take whole values (#999).
-enum class Implied : std::uint8_t {
-    No,
-    // By an equation, in every solution.
-    ByEquation,
-    // In some solution at least as good as any given one, so in a best one.
-    AtBest,
-};
-
-// Both rules are HiGHS's (HPresolve::isImpliedIntegral): the equation's is its
-// primal detection, the one over all rows its dual detection.
-class ImpliedIntegers {
-public:
-    explicit ImpliedIntegers(const LpProblem& problem)
-        : problem_(problem), integral_(problem.num_cols, 0), open_in_row_(problem.num_rows, 0) {
-        for (Index j = 0; j < problem.num_cols; ++j) {
-            const Real lower = problem.col_lower[j];
-            integral_[j] =
-                static_cast<char>(isIntegralType(problem.col_type[j]) ||
-                                  (problem.col_type[j] == VarType::Continuous &&
-                                   lower == problem.col_upper[j] && lower == std::round(lower)));
-        }
-        for (Index i = 0; i < problem.num_rows; ++i) {
-            const auto row = problem.matrix.row(i);
-            for (Index k = 0; k < row.size(); ++k) {
-                open_in_row_[i] += row.values[k] != 0.0 && integral_[row.indices[k]] == 0 ? 1 : 0;
-            }
-        }
-        // Moving a member to a whole number could break its set or its row.
-        const auto tie = [&](std::span<const Index> members) {
-            tied_.resize(problem.num_cols, 0);
-            for (const Index j : members) {
-                tied_[j] = 1;
-            }
-        };
-        for (const auto& members : problem.native_sos1) {
-            tie(members);
-        }
-        for (const auto& members : problem.native_sos2) {
-            tie(members);
-        }
-        for (const auto& set : problem.sos_constraints) {
-            tie(set.vars);
-        }
-        for (const auto& indicator : problem.indicator_constraints) {
-            tie(indicator.indices);
-        }
-    }
-
-    // Column j is continuous and not fixed. Columns accepted here do not count
-    // as integer for another: for AtBest that would need an argument for all
-    // of them at once, and for ByEquation it found none on #999's 89 models.
-    [[nodiscard]] Implied of(Index j) const {
-        const auto col = problem_.matrix.col(j);
-        bool all_rows = true;
-        for (Index k = 0; k < col.size(); ++k) {
-            const Real a = col.values[k];
-            if (a == 0.0) {
-                continue;
-            }
-            const Index i = col.indices[k];
-            if (!rowInMultiples(i, j, a)) {
-                all_rows = false;
-            } else if (problem_.row_lower[i] == problem_.row_upper[i]) {
-                return Implied::ByEquation;
-            }
-        }
-        // With the integer columns held, each row and bound then ends the
-        // column's range at a whole number, and a best value is at an end.
-        // No two such columns share a row, so all of them can move at once.
-        const auto whole = [](Real bound) {
-            return !std::isfinite(bound) || bound == std::round(bound);
-        };
-        const bool movable = tied_.empty() || tied_[j] == 0;
-        return all_rows && movable && whole(problem_.col_lower[j]) && whole(problem_.col_upper[j])
-                   ? Implied::AtBest
-                   : Implied::No;
-    }
-
-private:
-    // Whether row i, in which column j has coefficient a, has only integral
-    // other columns, and their coefficients and the finite sides are whole
-    // multiples of a: each side then holds x_j to a whole number. The multiples
-    // are exact (fmod does not round), as a ratio that is only nearly whole
-    // strays without limit over a wide column.
-    [[nodiscard]] bool rowInMultiples(Index i, Index j, Real a) const {
-        // A row holds to a tolerance only, which leaves x_j that over |a| from
-        // a whole number. Presolve has the same limit (#990).
-        constexpr Real kMinCoefficient = 1.0;
-        // Column j is not integral itself, so each row is read at most once.
-        if (open_in_row_[i] != 1 || !(std::abs(a) >= kMinCoefficient)) {
-            return false;
-        }
-        const auto multiple = [a](Real v) { return std::fmod(v, a) == 0.0; };
-        for (const Real side : {problem_.row_lower[i], problem_.row_upper[i]}) {
-            if (std::isfinite(side) && !multiple(side)) {
-                return false;
-            }
-        }
-        const auto row = problem_.matrix.row(i);
-        for (Index k = 0; k < row.size(); ++k) {
-            if (row.indices[k] != j && !multiple(row.values[k])) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    const LpProblem& problem_;
-    std::vector<char> integral_;
-    std::vector<Index> open_in_row_;  // Each row's columns that are not integral.
-    std::vector<char> tied_;          // In a set or an indicator row; empty without any.
 };
 
 // The unfixed columns with a cost into `costed`, the fixed ones' contribution

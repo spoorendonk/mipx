@@ -49,6 +49,7 @@ add_library(mipx STATIC
     mip/slack_cuts.cpp
     mip/tree_rows.cpp
     mip/node_cuts.cpp
+    mip/implied_integers.cpp
     mip/objective_integrality.cpp
     mip/objective_propagator.cpp
     mip/mip_solver.cpp
