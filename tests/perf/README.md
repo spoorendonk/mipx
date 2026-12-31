@@ -979,8 +979,7 @@ the bases. A change of the LP defaults does.
 turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the
 timed factorizations only, so both settings factorize the same basis; its
 peeled steps count and time as column- and row-singleton steps, its compact
-copy of the basis as the build. `--dual-lu-row-singletons-first on` peels the
-row singletons before the column singletons, as the LP default does (#852).
+copy of the basis as the build.
 `--save-basis FILE` writes the basis the solve stopped at, and
 `--load-basis FILE` factorizes a saved one without running a pivot, so that
 two builds time the same basis (#847). With
@@ -1305,7 +1304,7 @@ recorded status and objective.
 ./build/mipx-lpseq-replay tests/data/lpseq/grid1 \
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
-    [--dual-keep-basis-on-row-removal|--no-dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] \
+    [--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] \
     [--warm-exact-dse-init|--no-warm-exact-dse-init] \
     [--dse-retain-weights|--no-dse-retain-weights] [--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] \
     [--dse-exact-init] [--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve] \
@@ -1376,13 +1375,10 @@ does not, 2 on a format error.
 `--primal-devex` and `--primal-bound-perturbation` enable the corresponding
 options for both dual arms. Without either `--primal-devex` or
 `--no-primal-devex`, the replay uses the solver's default
-(`DualSimplexOptions::enable_primal_devex`, on since #609). `--dual-keep-basis-on-row-removal` and `--no-dual-keep-basis-on-row-removal`
-(#519) set `DualSimplexOptions::keep_basis_on_row_removal` (on by default
-since #776), which matters only to `dual-warm`: a `del_rows` op keeps its
-basis instead of dropping it whenever a removed row's logical is nonbasic or
-basic at another row's position. `--warm-box-phase1` and `--no-warm-box-phase1` (#664) set
+(`DualSimplexOptions::enable_primal_devex`, on since #609).
+`--warm-box-phase1` and `--no-warm-box-phase1` (#664) set
 `DualSimplexOptions::warm_box_phase1` (on by default since #774), which
-also matters only to `dual-warm`: a warm start whose reduced costs ask for
+matters only to `dual-warm`: a warm start whose reduced costs ask for
 a bound some nonbasic lacks then runs the box dual phase 1 from that basis
 before the main pass. `--warm-exact-dse-init` and
 `--no-warm-exact-dse-init` (#774) set
@@ -1435,8 +1431,7 @@ of the deleted columns were basic (read before the call, outside its time).
 A basic deletion swaps in logicals on a fresh factorization, so it costs a
 refactorization more than a nonbasic one. Since #785 a dual ratio test picks
 the variable that comes in, logical or structural, and prices the basis once
-more for it; `--dual-option column_removal_dual_ratio=false` restores the
-largest-|rho| logical.
+more for it.
 
 `--edit-dual-infeas` (#784, with `--edit-csv`) adds three columns, all read
 outside the op's time:

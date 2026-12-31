@@ -65,9 +65,6 @@ struct Options {
     std::vector<ArmKind> arms;
     bool primal_devex = DualSimplexOptions{}.enable_primal_devex;
     bool primal_bound_perturbation = false;
-    // --dual-keep-basis-on-row-removal (#519) and its --no- form; the
-    // library's default (on since #776) unless set.
-    bool keep_basis_on_row_removal = DualSimplexOptions{}.keep_basis_on_row_removal;
     // CPU factor for both barrier arms (--barrier-ne); Auto, the solver's
     // default, unless set.
     BarrierAlgorithm barrier_algorithm = BarrierAlgorithm::Auto;
@@ -201,7 +198,6 @@ DualSimplexOptions dualOptions(const Options& o) {
     DualSimplexOptions d;
     d.enable_primal_devex = o.primal_devex;
     d.enable_primal_bound_perturbation = o.primal_bound_perturbation;
-    d.keep_basis_on_row_removal = o.keep_basis_on_row_removal;
     // --pricing leaves the ratio test alone: the BFRT mode, whose unset value
     // follows `pricing`, keeps what the default rule gives it. The logical
     // jitter still follows `pricing`: pure DSE's guard against cycling
@@ -628,7 +624,7 @@ void usage() {
         << "usage: mipx-lpseq-replay DIR [--arm dual-warm|dual-cold|barrier|barrier-hsd|pdlp]... "
            "[--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] "
            "[--primal-bound-perturbation] "
-           "[--dual-keep-basis-on-row-removal|--no-dual-keep-basis-on-row-removal] [--rel-tol T] "
+           "[--rel-tol T] "
            "[--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
            "[--refactor-csv FILE] [--edit-csv FILE] [--edit-dual-infeas] [--work-csv FILE] "
@@ -711,10 +707,6 @@ int main(int argc, char** argv) {
                 usage();
                 return 2;
             }
-        } else if (a == "--dual-keep-basis-on-row-removal") {
-            opt.keep_basis_on_row_removal = true;
-        } else if (a == "--no-dual-keep-basis-on-row-removal") {
-            opt.keep_basis_on_row_removal = false;
         } else if (a == "--dual-option" && i + 1 < argc) {
             const std::string v = argv[++i];
             DualSimplexOptions check;

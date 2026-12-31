@@ -362,11 +362,11 @@ void setUp(SparseLU& lu, const DualSimplexOptions& o) {
     lu.setForrestTomlin(o.lu_forrest_tomlin);
     lu.setDenseSwitchDensity(o.lu_dense_switch_density);
     lu.setSingletonPrepass(o.lu_singleton_prepass);
-    lu.setRowSingletonsFirst(o.lu_row_singletons_first);
     lu.setThresholdPivotSearch(o.lu_threshold_pivot_search);
     lu.setLogicalFirst(o.lu_logical_first);
-    lu.setLTransposeByRow(o.lu_ltranspose_by_row);
-    lu.setSolveDropTolerance(o.lu_solve_drop_tolerance);
+    // As the dual simplex sets them.
+    lu.setLTransposeByRow(true);
+    lu.setSolveDropTolerance(1e-14);
 }
 
 class MipxReplay {

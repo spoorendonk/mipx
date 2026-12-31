@@ -247,29 +247,21 @@ public:
     /// Eliminations the last factorization left to the dense tail.
     [[nodiscard]] Index denseTailStepsForTesting() const { return dense_tail_steps_; }
 
-    /// Peel the basis's column singletons (slacks among them), then its row
-    /// singletons (the other way round under setRowSingletonsFirst), in a
-    /// counting pass over a compact copy of the basis before
+    /// Peel the basis's row singletons, then its column singletons (slacks
+    /// among them), in a counting pass over a compact copy of the basis before
     /// the Markowitz structures are built, and build those for the remaining
     /// kernel only, as HiGHS's buildSimple does (#556). Singleton steps
     /// update no other entry, so the peeled factors' values are the ones the
     /// Markowitz loop gives; their order, and so the kernel's bucket order
-    /// and its pivot choices, differ. Off by default. Ignored while BTF
-    /// block-wise elimination confines the search (more than one block).
+    /// and its pivot choices, differ. Row singletons go first (#852) because a
+    /// column singleton's step leaves its row's other active entries in U, a
+    /// row singleton's its column's in L: the rows of U, and with them the
+    /// Forrest-Tomlin update's row etas, are shorter than the other way round,
+    /// on pds-100 1.8 entries per eta instead of 39. Off by default. Ignored
+    /// while BTF block-wise elimination confines the search (more than one
+    /// block).
     void setSingletonPrepass(bool enable) { singleton_prepass_ = enable; }
     [[nodiscard]] bool singletonPrepass() const { return singleton_prepass_; }
-    /// Peel the pre-pass's row singletons before its column singletons (#852),
-    /// not after. A column singleton's step leaves its row's other active
-    /// entries in U, a row singleton's its column's in L, so this moves
-    /// entries from U to L; their number stays the same. The rows of U, and
-    /// with them the Forrest-Tomlin update's row etas, get shorter: on pds-100
-    /// 1.8 entries per eta instead of 39. HiGHS's buildSimple takes a row
-    /// singleton where it meets one, for much the same split. The pivots are
-    /// the same in another order, so results differ in round-off. Takes effect
-    /// at the next factorization. Off by default here, on in the dual simplex's
-    /// LP defaults (DualSimplexOptions::lu_row_singletons_first).
-    void setRowSingletonsFirst(bool enable) { row_singletons_first_ = enable; }
-    [[nodiscard]] bool rowSingletonsFirst() const { return row_singletons_first_; }
     /// Eliminations the last factorization's singleton pre-pass took.
     [[nodiscard]] Index prepassStepsForTesting() const { return prepass_steps_; }
 
@@ -637,23 +629,9 @@ private:
         std::vector<Index> col;
         std::vector<Real> val;
     };
-    /// U rows still in the pre-pass's row-wise basis copy (#580):
-    /// step s's, s < steps, is row row_perm_[s] of the copy without its pivot
-    /// column col_perm_[s]. The first whole_steps of them (setLogicalFirst's
-    /// unit steps) have no pivot entry in the copy, which leaves their columns
-    /// out: their U row is the whole row.
-    struct URowSource {
-        const Index* row_start = nullptr;  ///< the copy's row r: [row_start[r], row_start[r+1])
-        const Index* row_col = nullptr;
-        const Real* row_val = nullptr;
-        Index steps = 0;
-        Index whole_steps = 0;
-        Index nnz = 0;  ///< their U entries: the rows' lengths, less one each but whole_steps'
-    };
-    /// U rows still in the basis columns (row singletons first, #847): those
-    /// of the unit steps, the first `steps`, are their rows' entries in the
-    /// basis columns `cols` (ascending, every column but the unit steps').
-    /// Column j's entries are row/val[beg[j] .. end[j]).
+    /// U rows still in the basis columns (#847): those of the unit steps, the first `steps`, are
+    /// their rows' entries in the basis columns `cols` (ascending, every column but the unit
+    /// steps'). Column j's entries are row/val[beg[j] .. end[j]).
     struct UColSource {
         std::span<const Index> cols;
         const Index* beg = nullptr;
@@ -669,12 +647,11 @@ private:
     ///
     /// packed holds internal columns c, and each becomes
     /// col_perm_inv_[col_to_orig[c]] (col_to_orig null: the identity).
-    /// The first steps' rows may come from `rows` or from `unit_cols`, not
-    /// both; either needs a null col_to_orig. u_start_ counts
-    /// unit_cols' entries but not those of rows, and packed holds neither.
+    /// The first steps' rows may come from `unit_cols`, which needs a null
+    /// col_to_orig: u_start_ counts its entries, packed does not hold them.
     /// packed is left with unspecified contents.
     bool finishUStorage(const Deadline& deadline, PackedURows& packed, const Index* col_to_orig,
-                        const URowSource* rows, const UColSource* unit_cols);
+                        const UColSource* unit_cols);
 
     Index dim_ = 0;
     // Number of BTF diagonal blocks the last factorization was confined to
@@ -727,7 +704,6 @@ private:
     bool low_fill_pivot_search_ = false;
     Real dense_switch_density_ = 0.0;
     bool singleton_prepass_ = false;
-    bool row_singletons_first_ = false;
     bool prepass_views_ = false;
     Index kernel_dim_ = 0;
     bool threshold_pivot_search_ = false;

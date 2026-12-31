@@ -274,38 +274,33 @@ static LpProblem buildLP_2var4row() {
 
 TEST_CASE("Incremental: removeRows without basis preservation leaves no stale state",
           "[incremental]") {
-    // removeRows can only remap the basis when every kept row's basic variable
-    // survives. Below, a kept row's basic variable is the logical of a row that
-    // is being removed, so it cannot, and the fallback has to bring every
-    // per-variable vector down to the new size. Leaving them at the old size is
-    // not harmless: addRows runs before the next solve(), resizes them back
-    // into range and re-asserts has_basis_, and solve() then walks a nonbasic_
-    // still naming variables of rows that no longer exist -- reading, and
-    // writing, past the end of the current ones. Found through the in-tree cut
-    // loop once Gomory started feeding it (issue #211). The fallback is the
-    // path without keep_basis_on_row_removal (on by default since #776).
+    // removeRows keeps the basis by pivoting the removed rows' logicals into
+    // it, which takes a factorization. The basis below is singular, so it
+    // cannot, and the fallback has to bring every per-variable vector down to
+    // the new size. Leaving them at the old size is not harmless: addRows runs
+    // before the next solve(), resizes them back into range and re-asserts
+    // has_basis_, and solve() then walks a nonbasic_ still naming variables of
+    // rows that no longer exist -- reading, and writing, past the end of the
+    // current ones. Found through the in-tree cut loop once Gomory started
+    // feeding it (issue #211).
     auto lp = buildLP_2var4row();
     DualSimplexSolver solver;
-    DualSimplexOptions opts;
-    opts.keep_basis_on_row_removal = false;
-    solver.setOptions(opts);
     solver.load(lp);
     REQUIRE(solver.solve().status == Status::Optimal);
 
-    // Variables: 0, 1 structural; 2..5 the logicals of rows 0..3. setBasis
-    // hands out basis positions in index order, so this puts the logical of
-    // row 0 -- which is removed below -- at the position of kept row 1.
+    // Variables: 0, 1 structural; 2..5 the logicals of rows 0..3. No basic
+    // variable has an entry in row 1 (x <= 3), so the basis is singular.
     std::vector<BasisStatus> basis = {
         BasisStatus::AtLower,  // x
         BasisStatus::Basic,    // y
         BasisStatus::Basic,    // logical of row 0  <- removed
-        BasisStatus::Basic,    // logical of row 1
+        BasisStatus::AtUpper,  // logical of row 1  <- removed
         BasisStatus::Basic,    // logical of row 2
-        BasisStatus::AtUpper,  // logical of row 3  <- removed
+        BasisStatus::Basic,    // logical of row 3
     };
     solver.setBasis(basis);
 
-    const std::vector<Index> remove = {0, 3};
+    const std::vector<Index> remove = {0, 1};
     solver.removeRows(remove);
     REQUIRE(solver.numRows() == 2);
 
@@ -319,10 +314,11 @@ TEST_CASE("Incremental: removeRows without basis preservation leaves no stale st
     solver.addRows(starts, indices, values, row_lower, row_upper);
     REQUIRE(solver.numRows() == 3);
 
-    // What is left is x <= 3, y <= 3 and x + y <= 2, so min -x - 2y is at
+    // What is left is y <= 3, x + 2y <= 9 and x + y <= 2, so min -x - 2y is at
     // y = 2, x = 0 with objective -4.
     auto result = solver.solve();
     REQUIRE(result.status == Status::Optimal);
+    CHECK(solver.basisStartStats().cold_start);
     CHECK_THAT(result.objective, WithinAbs(-4.0, 1e-6));
 
     auto primals = solver.getPrimalValues();
@@ -413,18 +409,9 @@ TEST_CASE("Incremental: measureDualInfeasibility after a basic column's removal"
 }
 
 // ---------------------------------------------------------------------------
-// keep_basis_on_row_removal (#519): removeRows keeps the basis by pivoting
-// each removed row's nonbasic logical into it first.
+// removeRows keeps the basis by pivoting each removed row's nonbasic logical
+// into it first (#519).
 // ---------------------------------------------------------------------------
-
-static DualSimplexSolver keepBasisSolver(const LpProblem& lp, bool keep) {
-    DualSimplexSolver solver;
-    DualSimplexOptions opts;
-    opts.keep_basis_on_row_removal = keep;
-    solver.setOptions(opts);
-    solver.load(lp);
-    return solver;
-}
 
 // The LP with @p rows (sorted) left out.
 static LpProblem withoutRows(const LpProblem& lp, const std::vector<Index>& rows) {
@@ -465,15 +452,12 @@ static Real coldObjective(const LpProblem& lp) {
     return r.objective;
 }
 
-TEST_CASE("Incremental: keep_basis_on_row_removal keeps it through binding rows' removal",
-          "[incremental]") {
+TEST_CASE("Incremental: removeRows keeps the basis when binding rows go", "[incremental]") {
     // The optimal basis at x = 1, y = 3: rows 0 (x + y <= 4) and 2 (y <= 3)
     // bind, so their logicals are nonbasic and removing both rows leaves two
-    // basic variables too many. This is the first solve's own basis, so
-    // setBasis keeps that solve's positions, and what the positional rule
-    // keeps depends on its pivot order. The option instead pivots both
-    // removed rows' logicals in first, refactorizing once (counted in the
-    // next solve's edits), whatever the positions.
+    // basic variables too many. Both removed rows' logicals are pivoted in
+    // first, refactorizing once (counted in the next solve's edits), whatever
+    // the positions.
     const std::vector<BasisStatus> basis = {
         BasisStatus::Basic,    // x
         BasisStatus::Basic,    // y
@@ -485,32 +469,27 @@ TEST_CASE("Incremental: keep_basis_on_row_removal keeps it through binding rows'
     const std::vector<Index> remove = {0, 2};
     auto lp = buildLP_2var4row();
 
-    for (const bool keep : {true, false}) {
-        CAPTURE(keep);
-        auto solver = keepBasisSolver(lp, keep);
-        REQUIRE(solver.solve().status == Status::Optimal);
-        solver.setBasis(basis);
-        solver.removeRows(remove);
-        REQUIRE(solver.numRows() == 2);
+    DualSimplexSolver solver;
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    solver.setBasis(basis);
+    solver.removeRows(remove);
+    REQUIRE(solver.numRows() == 2);
 
-        // Left: x <= 3, x + 2y <= 9, so x = 3, y = 3 and objective -9.
-        auto result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK_FALSE(solver.basisStartStats().cold_start);
-        if (keep) {
-            CHECK_FALSE(solver.basisStartStats().singular_recovery);
-        }
-        CHECK((solver.getRefactorStats().edits > 0) == keep);
-        CHECK_THAT(result.objective, WithinAbs(-9.0, 1e-6));
-        CHECK_THAT(result.objective, WithinAbs(coldObjective(withoutRows(lp, remove)), 1e-6));
-    }
+    // Left: x <= 3, x + 2y <= 9, so x = 3, y = 3 and objective -9.
+    auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_FALSE(solver.basisStartStats().cold_start);
+    CHECK_FALSE(solver.basisStartStats().singular_recovery);
+    CHECK(solver.getRefactorStats().edits > 0);
+    CHECK_THAT(result.objective, WithinAbs(-9.0, 1e-6));
+    CHECK_THAT(result.objective, WithinAbs(coldObjective(withoutRows(lp, remove)), 1e-6));
 }
 
-TEST_CASE("Incremental: keep_basis_on_row_removal keeps it when a logical is basic elsewhere",
+TEST_CASE("Incremental: removeRows keeps the basis when a logical is basic elsewhere",
           "[incremental]") {
-    // The basis of the stale-state test above: row 0's logical is basic at
-    // kept row 1's position, which the positional rule cannot remap, and row
-    // 3's logical is nonbasic.
+    // setBasis hands out basis positions in index order, so removed row 0's
+    // logical is basic at kept row 1's position; row 3's is nonbasic.
     const std::vector<BasisStatus> basis = {
         BasisStatus::AtLower,  // x
         BasisStatus::Basic,    // y
@@ -522,21 +501,19 @@ TEST_CASE("Incremental: keep_basis_on_row_removal keeps it when a logical is bas
     const std::vector<Index> remove = {0, 3};
     auto lp = buildLP_2var4row();
 
-    for (const bool keep : {true, false}) {
-        CAPTURE(keep);
-        auto solver = keepBasisSolver(lp, keep);
-        REQUIRE(solver.solve().status == Status::Optimal);
-        solver.setBasis(basis);
-        solver.removeRows(remove);
-        REQUIRE(solver.numRows() == 2);
+    DualSimplexSolver solver;
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    solver.setBasis(basis);
+    solver.removeRows(remove);
+    REQUIRE(solver.numRows() == 2);
 
-        // Left: x <= 3, y <= 3, so x = y = 3 and objective -9.
-        auto result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK(solver.basisStartStats().cold_start == !keep);
-        CHECK_FALSE(solver.basisStartStats().singular_recovery);
-        CHECK_THAT(result.objective, WithinAbs(-9.0, 1e-6));
-    }
+    // Left: x <= 3, y <= 3, so x = y = 3 and objective -9.
+    auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_FALSE(solver.basisStartStats().cold_start);
+    CHECK_FALSE(solver.basisStartStats().singular_recovery);
+    CHECK_THAT(result.objective, WithinAbs(-9.0, 1e-6));
 }
 
 // min c^T x over 0 <= x <= 5 and m rows a_i x <= b_i with b_i > 0, from a
@@ -578,12 +555,12 @@ static LpProblem buildSeededLP(std::uint32_t seed, Index n, Index m) {
     return lp;
 }
 
-TEST_CASE("Incremental: keep_basis_on_row_removal stays warm over repeated removals",
-          "[incremental]") {
+TEST_CASE("Incremental: removeRows stays warm over repeated removals", "[incremental]") {
     for (std::uint32_t seed = 1; seed <= 20; ++seed) {
         CAPTURE(seed);
         LpProblem lp = buildSeededLP(seed, 8, 12);
-        auto solver = keepBasisSolver(lp, true);
+        DualSimplexSolver solver;
+        solver.load(lp);
         REQUIRE(solver.solve().status == Status::Optimal);
 
         // Two rounds: every third row, then the first and last of what is left.
@@ -611,19 +588,9 @@ TEST_CASE("Incremental: keep_basis_on_row_removal stays warm over repeated remov
 }
 
 // ---------------------------------------------------------------------------
-// column_removal_dual_ratio (#785): removeCols swaps a deleted basic column
-// for the variable a dual ratio test picks, not the largest-|rho| logical.
+// removeCols swaps a deleted basic column for the variable a dual ratio test
+// picks (#785).
 // ---------------------------------------------------------------------------
-
-static DualSimplexSolver ratioSolver(const LpProblem& lp, bool ratio) {
-    DualSimplexSolver solver;
-    solver.setVerbose(false);
-    DualSimplexOptions opts;
-    opts.column_removal_dual_ratio = ratio;
-    solver.setOptions(opts);
-    solver.load(lp);
-    return solver;
-}
 
 // The LP with @p cols (sorted) left out.
 static LpProblem withoutCols(const LpProblem& lp, const std::vector<Index>& cols) {
@@ -661,7 +628,7 @@ static LpProblem withoutCols(const LpProblem& lp, const std::vector<Index>& cols
     return out;
 }
 
-TEST_CASE("Incremental: column_removal_dual_ratio keeps the basis dual feasible", "[incremental]") {
+TEST_CASE("Incremental: removeCols keeps the basis dual feasible", "[incremental]") {
     // min -2a - b s.t. a + b <= 1: a = 1 is basic, the row's logical at upper
     // with d = y = -2, b at lower with d = 1. Removing a, the logical's swap
     // leaves y = 0 and b's d = -1, wrong-signed. b's swap (theta = 1, the only
@@ -682,37 +649,34 @@ TEST_CASE("Incremental: column_removal_dual_ratio keeps the basis dual feasible"
     lp.matrix = SparseMatrix(1, 2, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 1.0}});
     const std::vector<Index> remove = {0};
 
-    for (const bool ratio : {false, true}) {
-        CAPTURE(ratio);
-        auto solver = ratioSolver(lp, ratio);
-        REQUIRE(solver.solve().status == Status::Optimal);
-        REQUIRE(solver.getBasis()[0] == BasisStatus::Basic);
-        solver.removeCols(remove);
-        REQUIRE(solver.numCols() == 1);
-        const auto statuses = solver.getBasis();
-        REQUIRE(statuses.size() == 2);
-        CHECK((statuses[0] == BasisStatus::Basic) == ratio);  // b
-        CHECK((statuses[1] == BasisStatus::Basic) != ratio);  // the logical
-        const auto inf = solver.measureDualInfeasibility();
-        REQUIRE(inf.has_value());
-        CHECK(inf->count == (ratio ? 0 : 1));
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    REQUIRE(solver.getBasis()[0] == BasisStatus::Basic);
+    solver.removeCols(remove);
+    REQUIRE(solver.numCols() == 1);
+    const auto statuses = solver.getBasis();
+    REQUIRE(statuses.size() == 2);
+    CHECK(statuses[0] == BasisStatus::Basic);  // b
+    CHECK(statuses[1] != BasisStatus::Basic);  // the logical
+    const auto inf = solver.measureDualInfeasibility();
+    REQUIRE(inf.has_value());
+    CHECK(inf->count == 0);
 
-        const auto result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK_FALSE(solver.basisStartStats().cold_start);
-        CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-9));
-        if (ratio) {
-            CHECK(result.iterations == 0);
-        }
-    }
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_FALSE(solver.basisStartStats().cold_start);
+    CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-9));
+    CHECK(result.iterations == 0);
 }
 
-TEST_CASE("Incremental: column_removal_dual_ratio falls back below its pivot floor",
+TEST_CASE("Incremental: removeCols falls back below the ratio test's pivot floor",
           "[incremental]") {
     // min -2a - 1e-6 b s.t. a + 1e-6 b <= 1, unscaled: a = 1 is basic, the
     // logical has d = -2, b has d = 1e-6. Removing a, b's swap is the only
     // one that keeps the dual feasible, but its pivot 1e-6 is under the floor
-    // (1e-3 of the logical's 1), so the logical comes in as by the old rule,
+    // (1e-3 of the logical's 1), so the logical comes in,
     // leaving b's d = -1e-6. The re-solve still reaches b = 1e6.
     LpProblem lp;
     lp.name = "floor";
@@ -732,7 +696,6 @@ TEST_CASE("Incremental: column_removal_dual_ratio falls back below its pivot flo
     DualSimplexSolver solver;
     solver.setVerbose(false);
     DualSimplexOptions opts;
-    opts.column_removal_dual_ratio = true;
     opts.enable_scaling = false;
     solver.setOptions(opts);
     solver.load(lp);
@@ -753,52 +716,45 @@ TEST_CASE("Incremental: column_removal_dual_ratio falls back below its pivot flo
     CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-9));
 }
 
-TEST_CASE("Incremental: column_removal_dual_ratio over seeded removals", "[incremental]") {
+TEST_CASE("Incremental: removeCols keeps seeded optima dual feasible", "[incremental]") {
     // Remove the first two basic structurals and the first nonbasic one of
     // each seeded optimum. Under the ratio test no feasible reduced cost
-    // turns infeasible, so the optimum's basis stays dual feasible; the
-    // default leaves infeasibilities on some seeds. Both re-solve to the
-    // cold objective.
-    Index default_count = 0;
+    // turns infeasible, so the optimum's basis stays dual feasible (the
+    // logical with the largest entry leaves infeasibilities on some seeds).
+    // The re-solve reaches the cold objective.
     for (std::uint32_t seed = 1; seed <= 20; ++seed) {
         CAPTURE(seed);
         const LpProblem lp = buildSeededLP(seed, 10, 6);
-        for (const bool ratio : {false, true}) {
-            CAPTURE(ratio);
-            auto solver = ratioSolver(lp, ratio);
-            REQUIRE(solver.solve().status == Status::Optimal);
-            const auto before = solver.measureDualInfeasibility();
-            REQUIRE(before.has_value());
-            REQUIRE(before->count == 0);
-            const auto basis = solver.getBasis();
-            std::vector<Index> remove;
-            Index basic = 0;
-            bool nonbasic = false;
-            for (Index j = 0; j < lp.num_cols; ++j) {
-                if (basis[j] == BasisStatus::Basic && basic < 2) {
-                    remove.push_back(j);
-                    ++basic;
-                } else if (basis[j] != BasisStatus::Basic && !nonbasic) {
-                    remove.push_back(j);
-                    nonbasic = true;
-                }
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        const auto before = solver.measureDualInfeasibility();
+        REQUIRE(before.has_value());
+        REQUIRE(before->count == 0);
+        const auto basis = solver.getBasis();
+        std::vector<Index> remove;
+        Index basic = 0;
+        bool nonbasic = false;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            if (basis[j] == BasisStatus::Basic && basic < 2) {
+                remove.push_back(j);
+                ++basic;
+            } else if (basis[j] != BasisStatus::Basic && !nonbasic) {
+                remove.push_back(j);
+                nonbasic = true;
             }
-            solver.removeCols(remove);
-            const LpProblem edited = withoutCols(lp, remove);
-            REQUIRE(solver.numCols() == edited.num_cols);
-            const auto after = solver.measureDualInfeasibility();
-            REQUIRE(after.has_value());
-            if (ratio) {
-                CHECK(after->count == 0);
-            } else {
-                default_count += after->count;
-            }
-
-            const auto result = solver.solve();
-            REQUIRE(result.status == Status::Optimal);
-            CHECK_FALSE(solver.basisStartStats().cold_start);
-            CHECK_THAT(result.objective, WithinAbs(coldObjective(edited), 1e-6));
         }
+        solver.removeCols(remove);
+        const LpProblem edited = withoutCols(lp, remove);
+        REQUIRE(solver.numCols() == edited.num_cols);
+        const auto after = solver.measureDualInfeasibility();
+        REQUIRE(after.has_value());
+        CHECK(after->count == 0);
+
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+        CHECK_THAT(result.objective, WithinAbs(coldObjective(edited), 1e-6));
     }
-    CHECK(default_count > 0);
 }

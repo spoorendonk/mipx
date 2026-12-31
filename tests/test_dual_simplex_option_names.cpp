@@ -72,7 +72,7 @@ TEST_CASE("dualSimplexOptionNames names each field once and every name sets", "[
     CHECK(names.size() > 100);
     const std::set<std::string_view> unique(names.begin(), names.end());
     CHECK(unique.size() == names.size());
-    CHECK(std::ranges::find(names, std::string_view{"keep_basis_on_row_removal"}) != names.end());
+    CHECK(std::ranges::find(names, std::string_view{"retain_dse_weights"}) != names.end());
     CHECK(std::ranges::find(names, std::string_view{"stop_flag"}) == names.end());
     // Every name takes one of these values, as its type parses it.
     for (const auto name : names) {
