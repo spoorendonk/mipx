@@ -1,5 +1,6 @@
 #include "implied_integers.h"
 
+#include "mipx/domain.h"
 #include "mipx/lp_problem.h"
 
 #include <algorithm>
@@ -14,6 +15,10 @@ namespace {
 
 // What a row may be off by in a solution.
 constexpr Real kRowTol = 1e-6;
+
+// Propagation and reduced-cost fixing round a marked column's bounds with this.
+static_assert(DomainPropagator::kImpliedRoundTol >=
+              ImpliedIntegers::kMaxError + DomainPropagator::kIntRoundTol);
 
 }  // namespace
 

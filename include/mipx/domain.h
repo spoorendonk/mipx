@@ -7,6 +7,7 @@
 #include "mipx/propagation_scheduler.h"
 #include "mipx/sparse_matrix.h"
 
+#include <cmath>
 #include <vector>
 
 namespace mipx {
@@ -68,6 +69,9 @@ public:
     static constexpr Real kTol = 1e-8;
     /// Integer column bounds round to the nearest integer within this.
     static constexpr Real kIntRoundTol = 1e-6;
+    /// The same for a column of setImpliedIntegers(), which can be off a whole
+    /// number by up to 1e-5 in a solution (ImpliedIntegers::kMaxError).
+    static constexpr Real kImpliedRoundTol = 1e-5 + kIntRoundTol;
     /// Row propagations per propagate() call, in passes over the rows. Two
     /// integer columns of one row can push each other a unit at a time for
     /// ever when their other bounds are infinite, every step on the undo
@@ -95,6 +99,14 @@ public:
     /// Initialize with problem data. When recording, rows after global_rows
     /// are local to this domain. A negative global_rows makes all rows global.
     void load(const LpProblem& problem, bool record_reasons = false, Index global_rows = -1);
+
+    /// Right after load(): these continuous columns are whole in every solution
+    /// of the rows, so round their bounds. In the recorded reasons they stay
+    /// continuous: a conflict takes their bounds back to discrete ones.
+    void setImpliedIntegers(std::span<const Index> cols);
+    [[nodiscard]] bool isImpliedInteger(Index col) const {
+        return !implied_.empty() && implied_[col] != 0;
+    }
 
     /// Prepare the column index for a timed pass, polling its deadline during
     /// the transpose. An unset deadline leaves column access lazy.
@@ -243,6 +255,31 @@ private:
                           BoundReasonSource source, BoundReasonScope scope, Int level,
                           const BoundReasonSupports& supports);
     [[nodiscard]] bool checkCrossing(Index col);
+    /// Whether the column's bounds round to whole numbers, and how far a whole
+    /// number may lie outside a bound and still be kept.
+    [[nodiscard]] bool isWhole(Index col) const {
+        return col_type_[col] != VarType::Continuous || isImpliedInteger(col);
+    }
+    [[nodiscard]] Real roundTol(Index col) const {
+        return isImpliedInteger(col) ? kImpliedRoundTol : kIntRoundTol;
+    }
+    /// A bound rounded to a whole number. A marked column's other bound may be
+    /// that number but for the margin, as 3 - 5e-7 where it is loaded: then the
+    /// rounded bound stops there, as passing it would empty the domain.
+    [[nodiscard]] Real roundedLower(Index col, Real lower) const {
+        const Real tol = roundTol(col);
+        const Real whole = std::ceil(lower - tol);
+        const Real upper = upper_[col];
+        return isImpliedInteger(col) && whole > upper && whole <= upper + tol ? upper : whole;
+    }
+    [[nodiscard]] Real roundedUpper(Index col, Real upper) const {
+        const Real tol = roundTol(col);
+        const Real whole = std::floor(upper + tol);
+        const Real lower = lower_[col];
+        return isImpliedInteger(col) && whole < lower && whole >= lower - tol ? lower : whole;
+    }
+    /// Round the column's bounds as they are now; true if that moved one.
+    bool roundBounds(Index col);
     BoundReasonId recordRounding(Index col, bool is_upper, Real value, bool applied = true);
     [[nodiscard]] BoundReasonSupports::Snapshot activityReasons(SparseVectorView row,
                                                                 bool minimum) const;
@@ -318,6 +355,7 @@ private:
     std::vector<Real> row_lower_;
     std::vector<Real> row_upper_;
     std::vector<VarType> col_type_;
+    std::vector<char> implied_;  // setImpliedIntegers(); empty without any
 
     // Current bounds
     std::vector<Real> lower_;

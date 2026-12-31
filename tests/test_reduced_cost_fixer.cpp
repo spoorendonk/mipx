@@ -210,6 +210,43 @@ TEST_CASE("ReducedCostFixer: continuous variable tightening", "[rcfixer]") {
     CHECK_THAT(col_upper[0], WithinAbs(2.0, 1e-9));
 }
 
+TEST_CASE("ReducedCostFixer: an implied integer column's bounds round", "[rcfixer][implint]") {
+    auto prob =
+        makeSimpleProblem(3, {VarType::Continuous, VarType::Continuous, VarType::Continuous},
+                          {0.0, 0.0, 0.0}, {100.0, 100.0, 100.0});
+    ReducedCostFixer fixer;
+    fixer.load(prob);
+    const std::vector<Index> marked = {0, 1};
+    fixer.setImpliedIntegers(marked);
+
+    // Upper bounds 8/3 for the first and the last, lower bound 100 - 8/3.
+    const std::vector<Real> rc = {3.0, -3.0, 3.0};
+    const std::vector<Real> primals = {0.0, 100.0, 0.0};
+    std::vector<Real> lower = prob.col_lower;
+    std::vector<Real> upper = prob.col_upper;
+    std::vector<Index> tightened;
+    REQUIRE(fixer.applyGlobalFixing(rc, primals, 2.0, 10.0, lower, upper, tightened));
+    CHECK(upper[0] == 2.0);
+    CHECK(lower[1] == 98.0);
+    CHECK_THAT(upper[2], WithinAbs(8.0 / 3.0, 1e-9));
+
+    // Just below 3, by less than the column itself can be off: 3 stays.
+    lower = prob.col_lower;
+    upper = prob.col_upper;
+    RcFixingStats stats;
+    REQUIRE(
+        fixer.applyLocalFixing(rc, primals, 2.0, 11.0 - 2.4e-5, lower, upper, tightened, stats));
+    CHECK(upper[0] == 3.0);
+    CHECK(lower[1] == 97.0);
+
+    // Loaded again, the marks are gone.
+    fixer.load(prob);
+    upper = prob.col_upper;
+    lower = prob.col_lower;
+    REQUIRE(fixer.applyGlobalFixing(rc, primals, 2.0, 10.0, lower, upper, tightened));
+    CHECK_THAT(upper[0], WithinAbs(8.0 / 3.0, 1e-9));
+}
+
 TEST_CASE("ReducedCostFixer: small RC below tolerance is ignored", "[rcfixer]") {
     auto prob = makeSimpleProblem(1, {VarType::Integer}, {0.0}, {10.0});
     ReducedCostFixer fixer;

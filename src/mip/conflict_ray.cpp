@@ -740,7 +740,9 @@ Int DeferredFixings::set(std::vector<Real> dual, std::span<const Index> local_ro
     local_rows_.assign(local_rows.begin(), local_rows.end());
     cutoff_ = cutoff;
     for (auto fixing : fixings) {
-        if (rows_->col_type[fixing.col] == VarType::Continuous) {
+        // A whole bound leaves room: explain() rounds the reason's bound to it.
+        if (rows_->col_type[fixing.col] == VarType::Continuous &&
+            !dp_.isImpliedInteger(fixing.col)) {
             const Real slack = kContinuousSlack * std::max<Real>(1.0, std::abs(fixing.value));
             fixing.value += fixing.is_upper ? slack : -slack;
         }
@@ -769,8 +771,13 @@ DeferredFixings::Counts DeferredFixings::explain() {
     for (std::size_t k = 0; k < ids_.size(); ++k) {
         if (next != found.end() && next->endpoint.col == fixings_[k].col &&
             next->endpoint.is_upper == fixings_[k].is_upper) {
-            reasons[k] =
-                DeferredBoundReason{next->endpoint.value, std::move(next->supports), next->scope};
+            const auto [col, is_upper, explained] = next->endpoint;
+            Real value = explained;
+            if (dp_.isImpliedInteger(col)) {
+                constexpr Real kTol = DomainPropagator::kImpliedRoundTol;
+                value = is_upper ? std::floor(value + kTol) : std::ceil(value - kTol);
+            }
+            reasons[k] = DeferredBoundReason{value, std::move(next->supports), next->scope};
             ++next;
         }
     }

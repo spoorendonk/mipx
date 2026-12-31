@@ -1,5 +1,7 @@
 #include "mipx/reduced_cost_fixer.h"
 
+#include "mipx/domain.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -8,11 +10,29 @@ namespace mipx {
 void ReducedCostFixer::load(const LpProblem& problem) {
     num_cols_ = problem.num_cols;
     col_type_ = problem.col_type;
+    implied_.clear();
     global_lower_ = problem.col_lower;
     global_upper_ = problem.col_upper;
     global_changes_.clear();
     stats_ = {};
     loaded_ = true;
+}
+
+void ReducedCostFixer::setImpliedIntegers(std::span<const Index> cols) {
+    implied_.assign(cols.empty() ? 0 : num_cols_, 0);
+    for (const Index j : cols) {
+        implied_[j] = 1;
+    }
+}
+
+std::optional<Real> ReducedCostFixer::roundTol(Index col) const {
+    if (col_type_[col] != VarType::Continuous) {
+        return kFeasTol;
+    }
+    if (!implied_.empty() && implied_[col] != 0) {
+        return DomainPropagator::kImpliedRoundTol;
+    }
+    return std::nullopt;
 }
 
 void ReducedCostFixer::reset() {
@@ -70,8 +90,8 @@ Int ReducedCostFixer::rcTighten(std::span<const Real> reduced_costs, std::span<c
             if (new_ub < col_upper[j] - kBoundTol) {
                 Real bounded_ub = new_ub;
                 // Integer rounding: floor for upper bound.
-                if (col_type_[j] != VarType::Continuous) {
-                    bounded_ub = std::floor(bounded_ub + kFeasTol);
+                if (const auto tol = roundTol(j)) {
+                    bounded_ub = std::floor(bounded_ub + *tol);
                 }
                 bounded_ub = std::max(bounded_ub, col_lower[j]);
                 if (bounded_ub < col_upper[j] - kBoundTol) {
@@ -92,8 +112,8 @@ Int ReducedCostFixer::rcTighten(std::span<const Real> reduced_costs, std::span<c
             if (new_lb > col_lower[j] + kBoundTol) {
                 Real bounded_lb = new_lb;
                 // Integer rounding: ceil for lower bound.
-                if (col_type_[j] != VarType::Continuous) {
-                    bounded_lb = std::ceil(bounded_lb - kFeasTol);
+                if (const auto tol = roundTol(j)) {
+                    bounded_lb = std::ceil(bounded_lb - *tol);
                 }
                 bounded_lb = std::min(bounded_lb, col_upper[j]);
                 if (bounded_lb > col_lower[j] + kBoundTol) {

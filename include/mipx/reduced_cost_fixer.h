@@ -3,6 +3,7 @@
 #include "mipx/core.h"
 #include "mipx/lp_problem.h"
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -42,6 +43,10 @@ class ReducedCostFixer {
 public:
     /// Initialize with problem dimensions and variable types.
     void load(const LpProblem& problem);
+
+    /// Right after load(): these continuous columns are whole in every solution
+    /// (DomainPropagator::setImpliedIntegers), so round their bounds too.
+    void setImpliedIntegers(std::span<const Index> cols);
 
     /// Reset all state: rolls the recorded global tightenings back out of the
     /// global bound arrays, then drops the change log and statistics. The
@@ -115,6 +120,10 @@ public:
     [[nodiscard]] bool loaded() const { return loaded_; }
 
 private:
+    /// How far outside a bound a whole number is still kept, or nothing for a
+    /// column whose bounds do not round.
+    [[nodiscard]] std::optional<Real> roundTol(Index col) const;
+
     /// Core RC tightening logic shared by global and local fixing.
     ///
     /// The tightening x_j <= l_j + gap / d_j (and its mirror at the upper
@@ -132,6 +141,7 @@ private:
     bool loaded_ = false;
     Index num_cols_ = 0;
     std::vector<VarType> col_type_;
+    std::vector<char> implied_;  // setImpliedIntegers(); empty without any
 
     // Global bounds derived from root RC fixing.
     std::vector<Real> global_lower_;

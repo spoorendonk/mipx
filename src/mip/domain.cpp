@@ -51,6 +51,7 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
     row_lower_ = problem.row_lower;
     row_upper_ = problem.row_upper;
     col_type_ = problem.col_type;
+    implied_.clear();
     lower_ = problem.col_lower;
     upper_ = problem.col_upper;
 
@@ -77,6 +78,17 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
     entries_visited_ = 0;
     row_visits_ = {};
     resetActivities();
+}
+
+void DomainPropagator::setImpliedIntegers(std::span<const Index> cols) {
+    if (cols.empty()) {
+        return;
+    }
+    implied_.assign(num_cols_, 0);
+    for (const Index j : cols) {
+        implied_[j] = 1;
+    }
+    resetActivities();  // columnRange() reads the marks
 }
 
 void DomainPropagator::explainLoadedBounds(std::span<const Real> lower, std::span<const Real> upper,
@@ -141,8 +153,8 @@ Real DomainPropagator::columnRange(Index col) const {
     Real range = std::max<Real>(ub - lb, 0.0);
     // The full visit rounds a derived bound of an integer column to an
     // integer, which can tighten past a fractional bound by up to one unit.
-    if (col_type_[col] != VarType::Continuous && ((std::isfinite(lb) && lb != std::floor(lb)) ||
-                                                  (std::isfinite(ub) && ub != std::floor(ub)))) {
+    if (isWhole(col) && ((std::isfinite(lb) && lb != std::floor(lb)) ||
+                         (std::isfinite(ub) && ub != std::floor(ub)))) {
         range += 1.0;
     }
     return range;
@@ -431,21 +443,7 @@ void DomainPropagator::setBound(Index col, Real lower, Real upper,
         recordInputBound({col, true, upper}, path, source, scope, level, supports);
     }
 
-    // Round for integer variables.
-    if (col_type_[col] != VarType::Continuous) {
-        const Real rounded_lb = std::ceil(lower_[col] - kIntRoundTol);
-        const Real rounded_ub = std::floor(upper_[col] + kIntRoundTol);
-        if (rounded_lb > lower_[col] + kTol) {
-            lower_[col] = rounded_lb;
-            recordRounding(col, false, rounded_lb);
-            changed = true;
-        }
-        if (rounded_ub < upper_[col] - kTol) {
-            upper_[col] = rounded_ub;
-            recordRounding(col, true, rounded_ub);
-            changed = true;
-        }
-    }
+    changed |= isWhole(col) && roundBounds(col);
 
     if (changed) {
         changes_.push_back({col, old_lower, old_upper});
@@ -455,6 +453,23 @@ void DomainPropagator::setBound(Index col, Real lower, Real upper,
             (void)checkCrossing(col);
         }
     }
+}
+
+bool DomainPropagator::roundBounds(Index col) {
+    const Real rounded_lb = roundedLower(col, lower_[col]);
+    const Real rounded_ub = roundedUpper(col, upper_[col]);
+    bool changed = false;
+    if (rounded_lb > lower_[col] + kTol) {
+        lower_[col] = rounded_lb;
+        recordRounding(col, false, rounded_lb);
+        changed = true;
+    }
+    if (rounded_ub < upper_[col] - kTol) {
+        upper_[col] = rounded_ub;
+        recordRounding(col, true, rounded_ub);
+        changed = true;
+    }
+    return changed;
 }
 
 Real DomainPropagator::getLower(Index col) const {
@@ -781,8 +796,11 @@ bool DomainPropagator::propagateObjective(bool follow_implications) {
             record(upd, true, upd.new_upper, true);
             ++objective_tightenings_;
         }
-        if (reasons_) {
-            (void)checkCrossing(j);
+        // The objective row rounds only by the column's type.
+        const bool rounded = isImpliedInteger(j) && roundBounds(j);
+        if ((reasons_ || rounded) && !checkCrossing(j) && rounded) {
+            objective_infeasible_ = true;
+            return false;
         }
         enqueueColumn(j);
         if (follow_implications && implication_graph_ != nullptr &&
@@ -1308,7 +1326,7 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         // rounding at kTol turned that into a whole-unit crossing. Integer
         // candidates round at the LP's feasibility scale before they are
         // compared, so a bound only ever tightens to an integer.
-        const bool integral = col_type_[j] != VarType::Continuous;
+        const bool integral = isWhole(j);
         Real new_ub = kInf;
         if (a > 0 && !std::isinf(ru) && res_min_finite) {
             new_ub = (ru + row_tol - res_min) / a;
@@ -1322,8 +1340,8 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
             new_lb = (ru + row_tol - res_min) / a;
         }
         if (integral) {
-            new_ub = std::floor(new_ub + kIntRoundTol);
-            new_lb = std::ceil(new_lb - kIntRoundTol);
+            new_ub = roundedUpper(j, new_ub);
+            new_lb = roundedLower(j, new_lb);
         } else {
             // Both against the domain before this row changes it, as HiGHS.
             const bool keep_ub =
@@ -1366,8 +1384,8 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         }
         // The other bound may still be fractional (a model bound).
         if (changed && integral) {
-            const Real rounded_lb = std::ceil(lower_[j] - kIntRoundTol);
-            const Real rounded_ub = std::floor(upper_[j] + kIntRoundTol);
+            const Real rounded_lb = roundedLower(j, lower_[j]);
+            const Real rounded_ub = roundedUpper(j, upper_[j]);
             if (rounded_lb > lower_[j] + kTol) {
                 recordChange(j);
                 lower_[j] = rounded_lb;

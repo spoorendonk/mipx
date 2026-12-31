@@ -1,16 +1,22 @@
 #include "mip/implied_integers.h"
+#include "mipx/bound_conflict.h"
+#include "mipx/bound_reasons.h"
 #include "mipx/cut_pool.h"
+#include "mipx/domain.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/objective_propagator.h"
 #include "mipx/separators.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <random>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -189,6 +195,68 @@ std::vector<std::vector<Real>> solutionsOf(const LpProblem& lp) {
     return found;
 }
 
+/// Three machines, seven jobs: 21 binary columns, then the load of each machine
+/// as a continuous column that an equation defines, with a cost and a bound
+/// that is not whole.
+struct Assignment {
+    static constexpr Index kMachines = 3;
+    static constexpr Index kJobs = 7;
+    static constexpr Index kLoad = kMachines * kJobs;
+    LpProblem lp;
+    Real best = kInf;
+
+    explicit Assignment(std::mt19937& rng) {
+        const auto pick = [&](int lo, int hi) {
+            return static_cast<Real>(std::uniform_int_distribution<int>(lo, hi)(rng));
+        };
+        lp.num_cols = kLoad + kMachines;
+        lp.num_rows = kJobs + kMachines;
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, 1.0);
+        lp.col_type.assign(lp.num_cols, VarType::Binary);
+        lp.row_lower.assign(lp.num_rows, 0.0);
+        lp.row_upper.assign(lp.num_rows, 0.0);
+        std::vector<Real> size(kJobs);
+        Real total = 0.0;
+        for (auto& s : size) {
+            s = pick(5, 20);
+            total += s;
+        }
+        std::vector<Triplet> entries;
+        for (Index m = 0; m < kMachines; ++m) {
+            for (Index j = 0; j < kJobs; ++j) {
+                lp.obj.push_back(pick(5, 25));
+                entries.push_back({j, m * kJobs + j, 1.0});
+                entries.push_back({kJobs + m, m * kJobs + j, -size[j]});
+            }
+        }
+        for (Index j = 0; j < kJobs; ++j) {
+            lp.row_lower[j] = lp.row_upper[j] = 1.0;
+        }
+        for (Index m = 0; m < kMachines; ++m) {
+            lp.obj.push_back(pick(0, 6) / 4);
+            lp.col_type[kLoad + m] = VarType::Continuous;
+            lp.col_upper[kLoad + m] = std::ceil(total / kMachines) + pick(0, 6) / 2 + 0.5;
+            entries.push_back({kJobs + m, kLoad + m, 1.0});
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+        for (int code = 0; code < 2187; ++code) {  // 3^7
+            std::vector<Real> load(kMachines, 0.0);
+            Real cost = 0.0;
+            for (int j = 0, rest = code; j < kJobs; ++j, rest /= kMachines) {
+                load[rest % kMachines] += size[j];
+                cost += lp.obj[rest % kMachines * kJobs + j];
+            }
+            bool fits = true;
+            for (Index m = 0; m < kMachines; ++m) {
+                fits = fits && load[m] <= lp.col_upper[kLoad + m];
+                cost += lp.obj[kLoad + m] * load[m];
+            }
+            best = fits ? std::min(best, cost) : best;
+        }
+    }
+};
+
 }  // namespace
 
 TEST_CASE("ImpliedIntegers: an equation marks its one continuous column", "[implint]") {
@@ -335,4 +403,225 @@ TEST_CASE("ImpliedIntegers: the optimum with cuts on marked columns", "[implint]
         }
     }
     CHECK(feasible > 100);
+}
+
+TEST_CASE("ImpliedIntegers: propagation rounds a marked column's bounds", "[implint][domain]") {
+    // y2 = x0 + x1, and a second row over y2 alone.
+    const auto propagated = [](Real side, bool marked) {
+        const LpProblem lp = model({I, I, C}, {{{-1, -1, 1}, 0, 0}, {{0, 0, 1}, -kInf, side}});
+        DomainPropagator dp;
+        dp.load(lp);
+        if (marked) {
+            dp.setImpliedIntegers(ImpliedIntegers::byEquations(lp));
+        }
+        REQUIRE(dp.propagate());
+        return std::pair{dp.getUpper(2), dp.getUpper(0)};
+    };
+    CHECK(propagated(2.5, false).first >= 2.5);
+    CHECK(propagated(2.5, true) == std::pair{2.0, 2.0});
+    // A marked column can be 1e-5 below 3 in a solution, so 3 is kept.
+    CHECK(propagated(3.0 - 0.8e-5, true) == std::pair{3.0, 3.0});
+    CHECK(propagated(3.0 - 1.2e-5, true) == std::pair{2.0, 2.0});
+
+    // Bounds that come from outside: a branch, and a lower bound.
+    const LpProblem lp = model({I, I, C}, {{{-1, -1, 1}, 0, 0}});
+    DomainPropagator dp;
+    dp.load(lp);
+    dp.setImpliedIntegers(Columns{2});
+    dp.setBound(2, 1.3, 4.7);
+    CHECK(dp.getLower(2) == 2.0);
+    CHECK(dp.getUpper(2) == 4.0);
+    // Loaded again, the marks are gone.
+    dp.load(lp);
+    dp.setBound(2, 1.3, 4.7);
+    CHECK(dp.getLower(2) == 1.3);
+    CHECK(dp.getUpper(2) == 4.7);
+}
+
+TEST_CASE("ImpliedIntegers: a rounded bound stops at a bound just off a whole number",
+          "[implint][domain]") {
+    // y2 = x0 + x1 with one bound of y2 loaded 5e-7 off 3, and a row that rounds
+    // the other one to 3. The point (3, 0, 3) is within the tolerances.
+    const LpProblem rows = model({I, I, C}, {{{-1, -1, 1}, 0, 0}, {{0, 0, 1}, 2.5, 3.5}});
+    const auto propagated = [&](Real lower, Real upper, bool reasons) {
+        LpProblem lp = rows;
+        lp.col_lower[2] = lower;
+        lp.col_upper[2] = upper;
+        DomainPropagator dp;
+        dp.load(lp, reasons);
+        dp.setImpliedIntegers(ImpliedIntegers::byEquations(lp));
+        const bool feasible = dp.propagate();
+        return std::tuple{feasible, dp.getLower(2), dp.getUpper(2)};
+    };
+    for (const bool reasons : {false, true}) {
+        CAPTURE(reasons);
+        const Real below = 3.0 - 5e-7;
+        const Real above = 3.0 + 5e-7;
+        CHECK(propagated(0.0, below, reasons) == std::tuple{true, below, below});
+        CHECK(propagated(above, 100.0, reasons) == std::tuple{true, above, above});
+        // Past the margin no whole number is left.
+        CHECK_FALSE(std::get<0>(propagated(0.0, 3.0 - 1.2e-5, reasons)));
+        CHECK_FALSE(std::get<0>(propagated(3.0 + 1.2e-5, 100.0, reasons)));
+    }
+
+    // The same for a bound that comes from outside.
+    LpProblem lp = rows;
+    lp.col_upper[2] = 3.0 - 5e-7;
+    DomainPropagator dp;
+    dp.load(lp);
+    dp.setImpliedIntegers(Columns{2});
+    dp.setBound(2, 2.5, 100.0);
+    CHECK(dp.getLower(2) == 3.0 - 5e-7);
+    CHECK(dp.getUpper(2) == 3.0 - 5e-7);
+    CHECK(dp.propagate());
+}
+
+TEST_CASE("ImpliedIntegers: the objective row's bound of a marked column rounds",
+          "[implint][domain]") {
+    // min 2 y2 with y2 = x0 + x1: under the cutoff 5, y2 <= 2.5.
+    LpProblem lp = model({I, I, C}, {{{-1, -1, 1}, 0, 0}});
+    lp.obj = {0.0, 0.0, 2.0};
+    ObjectivePropagator objective;
+    objective.load(lp);
+    for (const bool reasons : {false, true}) {
+        CAPTURE(reasons);
+        DomainPropagator dp;
+        dp.load(lp, reasons);
+        dp.setImpliedIntegers(Columns{2});
+        dp.setObjectiveCutoff(&objective, 5.0);
+        dp.pushCheckpoint();
+        REQUIRE(dp.propagate());
+        CHECK(dp.getUpper(2) == 2.0);
+        CHECK(dp.getUpper(0) == 2.0);
+        dp.popCheckpoint();
+        CHECK(dp.getUpper(2) == 100.0);
+
+        // No whole number is left: the domain is empty, by the cutoff.
+        LpProblem above = lp;
+        above.col_lower[2] = 2.2;
+        dp.load(above, reasons);
+        dp.setImpliedIntegers(Columns{2});
+        dp.setObjectiveCutoff(&objective, 5.0);
+        CHECK_FALSE(dp.propagate());
+        CHECK(dp.objectiveInfeasible());
+        if (reasons) {
+            REQUIRE(dp.boundReasons()->contradiction());
+            CHECK(dp.boundReasons()->contradiction()->scope.cutoff == 5.0);
+        }
+    }
+}
+
+TEST_CASE("ImpliedIntegers: a conflict through a rounded bound names discrete columns",
+          "[implint][conflicts]") {
+    // y2 = x0 + x1, z3 = 0 gives 2 y2 <= 3 and w4 = 1 gives 2 y2 >= 2.2. Between
+    // 1.1 and 1.5 there is no whole number.
+    LpProblem lp = model(
+        {I, I, C, VarType::Binary, VarType::Binary},
+        {{{-1, -1, 1, 0, 0}, 0, 0}, {{0, 0, 2, -10, 0}, -kInf, 3}, {{0, 0, 2, 0, -2.2}, 0, kInf}});
+    lp.col_upper = {5, 5, 10, 1, 1};
+    DomainPropagator dp;
+    dp.load(lp, true);
+    dp.setImpliedIntegers(ImpliedIntegers::byEquations(lp));
+    dp.setBranchBound(3, true, 0.0, 1);
+    REQUIRE(dp.propagate());
+    CHECK(dp.getUpper(2) == 1.0);
+    const auto& trail = *dp.boundReasons();
+    const auto& reason = trail.reason(trail.current(2, true));
+    CHECK(reason.endpoint.value == 1.0);
+    CHECK(reason.level == 1);
+    std::vector<Index> premises;
+    for (const auto id : reason.supports.ids()) {
+        premises.push_back(trail.reason(id).endpoint.col);
+    }
+    CHECK(premises == Columns{3});
+
+    dp.setBranchBound(4, false, 1.0, 2);
+    REQUIRE_FALSE(dp.propagate());
+    const auto learned = analyzeBoundConflict(trail);
+    REQUIRE(learned);
+    CHECK_FALSE(learned->scope.node_local);
+    CHECK(learned->scope.cutoff == kInf);
+    REQUIRE(learned->literals.size() == 2);
+    for (const auto& literal : learned->literals) {
+        CHECK((literal.variable == 3 ? literal.is_upper && literal.bound == 0.0
+                                     : literal.variable == 4 && literal.bound == 1.0));
+    }
+    // The checker knows only the model's types, so it refuses this proof.
+    CHECK_FALSE(checkGlobalBoundContradiction(lp, trail, learned->literals));
+}
+
+TEST_CASE("ImpliedIntegers: the optimum with marked columns' bounds rounded",
+          "[implint][conflicts]") {
+    std::mt19937 rng(11500);
+    for (int t = 0; t < 200; ++t) {
+        const LpProblem lp = randomChain(rng);
+        Real best = kInf;
+        for (const auto& x : solutionsOf(lp)) {
+            best = std::min(best, activity(Columns{0, 1, 2, 3, 4}, lp.obj, x));
+        }
+        for (const bool presolve : {false, true}) {
+            CAPTURE(t, presolve);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setGapTolerance(0.0);
+            solver.setPresolve(presolve);
+            solver.setCutsEnabled(t % 2 == 1);
+            solver.setImpliedIntegerCuts(t % 4 == 1);
+            solver.setImpliedIntegerBounds(true);
+            solver.load(lp);
+            const auto result = solver.solve();
+            if (best == kInf) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(best, 1e-5));
+        }
+    }
+}
+
+TEST_CASE("ImpliedIntegers: conflicts and fixings on rounded bounds keep the optimum",
+          "[implint][conflicts]") {
+    const Int threads = GENERATE(1, 3);
+    const bool pre_lp_bounds = GENERATE(false, true);
+    CAPTURE(threads, pre_lp_bounds);
+    std::mt19937 rng(11501);
+    Int feasible = 0;
+    Int fixings = 0;
+    Int explained = 0;
+    Int learned = 0;
+    for (int t = 0; t < 40; ++t) {
+        const Assignment model(rng);
+        feasible += model.best < kInf ? 1 : 0;
+        for (const bool lp_cutoff : {false, true}) {
+            CAPTURE(t, lp_cutoff);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setGapTolerance(0.0);
+            solver.setPresolve(false);
+            solver.setCutsEnabled(false);
+            solver.setNumThreads(threads);
+            solver.setParallelConflicts(threads > 1);
+            solver.setLpObjectiveCutoffEnabled(lp_cutoff);
+            solver.setBoundConflictLearningEnabled(t % 3 != 1);
+            solver.setConflictRayShorteningEnabled(t % 3 != 2);
+            solver.setPreLpPropagationBoundsEnabled(pre_lp_bounds);
+            solver.setImpliedIntegerBounds(true);
+            solver.load(model.lp);
+            const auto result = solver.solve();
+            fixings += solver.getRcFixingStats().tree_local_tightenings;
+            explained += solver.getConflictStats().rc_bounds_explained;
+            learned += solver.getConflictStats().bound_conflicts_learned;
+            if (model.best == kInf) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(model.best, 1e-5));
+        }
+    }
+    CHECK(feasible > 20);
+    CHECK(fixings > 0);
+    CHECK(explained > 0);
+    CHECK(learned > 0);
 }

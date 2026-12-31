@@ -1727,6 +1727,10 @@ public:
     /// stay continuous in the rest of the search. Sub-MIPs leave it off.
     void setImpliedIntegerCuts(bool enabled) { implied_integer_cuts_ = enabled; }
     [[nodiscard]] bool getImpliedIntegerCuts() const { return implied_integer_cuts_; }
+    /// Round the bounds of the same columns inward, in the tree's propagation
+    /// and in reduced-cost fixing. Sub-MIPs leave it off.
+    void setImpliedIntegerBounds(bool enabled) { implied_integer_bounds_ = enabled; }
+    [[nodiscard]] bool getImpliedIntegerBounds() const { return implied_integer_bounds_; }
     void setTreePresolveControls(Int max_depth, Int min_frac, Int depth_frequency) {
         tree_presolve_max_depth_ = std::max<Int>(1, max_depth);
         tree_presolve_min_frac_ = std::max<Int>(1, min_frac);
@@ -2462,10 +2466,21 @@ private:
         return isCliqueTableEnabled() && clique_table_.numCliques() > 0;
     }
 
+    /// The marked columns that the cuts treat as integer, and those whose
+    /// bounds are rounded.
+    [[nodiscard]] std::vector<Index> cutImpliedIntegers() const {
+        return implied_integer_cuts_ ? implied_integers_ : std::vector<Index>{};
+    }
+    [[nodiscard]] std::span<const Index> boundImpliedIntegers() const {
+        return implied_integer_bounds_ ? std::span<const Index>(implied_integers_)
+                                       : std::span<const Index>{};
+    }
+
     /// Load problem_ into a tree node's propagator. Its recorded reasons keep
     /// the bounds that the root fixed against its incumbent under that cutoff.
     void loadTreeDomain(DomainPropagator& dp, bool record_reasons) const {
         dp.load(problem_, record_reasons);
+        dp.setImpliedIntegers(boundImpliedIntegers());
         if (record_reasons && !root_fixings_.lower.empty()) {
             dp.explainLoadedBounds(root_fixings_.lower, root_fixings_.upper, root_fixings_.cutoff);
         }
@@ -3009,8 +3024,9 @@ private:
     // Off until a benchmark decides: on, it changes the default search.
     bool cut_strengthening_ = false;
     bool implied_integer_cuts_ = false;
-    /// The columns setImpliedIntegerCuts() is about, found before the root's
-    /// cuts; only read after that, so the tree's threads share it.
+    bool implied_integer_bounds_ = false;
+    /// The columns that either option is about, found before the root's cuts;
+    /// only read after that, so the tree's threads share it.
     std::vector<Index> implied_integers_;
     MipLpStats lp_stats_{};
     MipCutStats cut_stats_{};

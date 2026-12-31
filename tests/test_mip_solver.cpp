@@ -5220,6 +5220,28 @@ TEST_CASE("MIP conflict proofs explain reduced-cost fixings by the bounds they n
         CHECK(late.explain().explained == 0);
     }
 
+    // On an implied integer column the reason gives the whole bound as set,
+    // though its own arithmetic ends a little above it.
+    if (!integral) {
+        DomainPropagator marked_dp;
+        marked_dp.load(model, true);
+        const std::array<Index, 1> marked{x};
+        marked_dp.setImpliedIntegers(marked);
+        marked_dp.setBranchBound(y, false, 1.0, 1);
+        marked_dp.setBranchBound(z, false, 1.0, 2);
+        DeferredFixings late(marked_dp, &model);
+        REQUIRE(late.set({0.0}, {}, 6.0, fixing) == 1);
+        CHECK(marked_dp.getUpper(x) == 1.0);
+        const auto counts = late.explain();
+        CHECK(counts.explained == 1);
+        const auto& reason = late.trail().reason(late.trail().current(x, true));
+        CHECK(reason.source == BoundReasonSource::ReducedCost);
+        CHECK(reason.endpoint.value == 1.0);
+        CHECK(reason.scope.cutoff == 6.0);
+        CHECK_FALSE(reason.scope.node_local);
+        CHECK(reason.level == 2);
+    }
+
     // A popped checkpoint takes the unexplained bounds with it, so that a
     // propagator used for the next node can give conflicts again.
     {

@@ -2696,6 +2696,7 @@ bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
     proof_work += 2.0 * pass_work;  // the replay, then the combination
     DomainPropagator replay;
     replay.load(global_rows, true);
+    replay.setImpliedIntegers(boundImpliedIntegers());
     if (implication_graph_.numImplications() > 0) {
         replay.setImplicationGraph(&implication_graph_);
     }
@@ -4333,7 +4334,7 @@ bool MipSolver::processNodeRound(
                 // Rounding makes an integer column's bound safe. That of a
                 // continuous one only prunes and explains.
                 if (problem_.col_type[j] != VarType::Integer &&
-                    problem_.col_type[j] != VarType::Binary) {
+                    problem_.col_type[j] != VarType::Binary && !propagator->isImpliedInteger(j)) {
                     continue;
                 }
                 const Real lb = std::max(current_lower[j], propagator->getLower(j));
@@ -5082,7 +5083,7 @@ bool MipSolver::processNodeRound(
             // problem_ carries the global bounds, so strengthened cuts stay
             // eligible for promotion.
             tree_separators.setStrengthenCuts(cut_strengthening_);
-            tree_separators.setImpliedIntegers(implied_integers_);
+            tree_separators.setImpliedIntegers(cutImpliedIntegers());
             if (vb_store_.numVUBs() > 0 || vb_store_.numVLBs() > 0) {
                 tree_separators.setVariableBoundStore(&vb_store_);
             }
@@ -5229,6 +5230,7 @@ bool MipSolver::processNodeRound(
                         // the global model and the independently checked proof rows.
                         auto& dp = working_domain.emplace();
                         dp.load(domain_model);
+                        dp.setImpliedIntegers(boundImpliedIntegers());
                         if (cliquePropagationActive()) {
                             dp.setCliqueTable(&clique_table_);
                         }
@@ -5610,6 +5612,7 @@ bool MipSolver::processNodeRound(
                 if (!kept) {
                     kept = std::make_unique<DomainPropagator>();
                     kept->load(problem_);
+                    kept->setImpliedIntegers(boundImpliedIntegers());
                 }
                 kept->pushCheckpoint();
                 domain.propagator = kept.get();
@@ -10970,16 +10973,16 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Here for the same reason: a fixing that depends on the incumbent makes no
     // column integer in every solution.
     implied_integers_.clear();
-    if (implied_integer_cuts_ && cuts_enabled_) {
+    if ((implied_integer_cuts_ && cuts_enabled_) || implied_integer_bounds_) {
         implied_integers_ = ImpliedIntegers::byEquations(problem_);
         if (verbose_) {
-            log_.log("Implied integers in cuts: %d continuous columns\n",
+            log_.log("Implied integers: %d continuous columns\n",
                      static_cast<Int>(implied_integers_.size()));
         }
     }
     std::optional<NodeCutSeparator> node_cuts;
     if (nodeCutsActive() && problem_.hasIntegers()) {
-        node_cuts.emplace(withIntegerColumns(problem_, implied_integers_), vb_store_,
+        node_cuts.emplace(withIntegerColumns(problem_, cutImpliedIntegers()), vb_store_,
                           row_variable_bounds_, cut_family_config_, node_tableau_cuts_enabled_,
                           cut_strengthening_, Deadline::after(timeLeft()));
         total_work += node_cuts->setupWork();
@@ -11392,6 +11395,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // and cutoff probing's hold for every solution better than the incumbent,
     // so a domain they empty proves the incumbent optimal.
     rc_fixer_.load(problem_);
+    rc_fixer_.setImpliedIntegers(boundImpliedIntegers());
     Real fixing_cutoff = kInf;
     const auto fixByReducedCosts = [&]() -> bool {
         if (withinObjectiveStep(root_bound, incumbent)) {
@@ -12143,7 +12147,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     }
     SeparatorManager separators;
     separators.setStrengthenCuts(cut_strengthening_);
-    separators.setImpliedIntegers(implied_integers_);
+    const std::vector<Index> cut_implied = cutImpliedIntegers();
+    separators.setImpliedIntegers(cut_implied);
     separators.setImpliedBoundDomainFeedback(root_cut_inference_enabled_);
     // One separator call can outlast a short limit (rail507's cmir takes
     // seconds), so separation stops at the deadline too (#336).
@@ -12161,10 +12166,9 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
         // Read with the types the separators see, as NodeCutSeparator does.
         const std::uint64_t ticks =
-            implied_integers_.empty()
-                ? root_bounds.addFromRows(problem_, separation_deadline)
-                : root_bounds.addFromRows(withIntegerColumns(problem_, implied_integers_),
-                                          separation_deadline);
+            cut_implied.empty() ? root_bounds.addFromRows(problem_, separation_deadline)
+                                : root_bounds.addFromRows(withIntegerColumns(problem_, cut_implied),
+                                                          separation_deadline);
         row_bound_work = static_cast<double>(ticks) * 1e-6;
         total_work += row_bound_work;
         bounds = &root_bounds;
