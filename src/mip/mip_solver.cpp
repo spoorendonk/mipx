@@ -2246,6 +2246,7 @@ void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     lp_stats_.sides_refuted_by_propagation += stats.sides_refuted_by_propagation;
     lp_stats_.sides_refuted_by_lp += stats.sides_refuted_by_lp;
     lp_stats_.sides_refuted_by_cutoff += stats.sides_refuted_by_cutoff;
+    lp_stats_.implied_integer_branchings += stats.implied_integer_branchings;
     lp_stats_.inherited_bound_nodes += stats.inherited_bound_nodes;
     lp_stats_.inherited_bound_columns += stats.inherited_bound_columns;
     probing_stats_.tree_implication_fixings += stats.probing_implication_fixings;
@@ -5574,10 +5575,18 @@ bool MipSolver::processNodeRound(
         auto it = sibling_branch_cache_.find(node.parent_id);
         if (it != sibling_branch_cache_.end()) {
             const Index cached = it->second;
-            if (cached >= 0 && cached < problem_.num_cols &&
-                problem_.col_type[cached] != VarType::Continuous &&
-                current_lower[cached] < current_upper[cached] - 1e-9 &&
-                !isIntegral(node_primals_out[cached], kIntTol)) {
+            // Some integer column is fractional here, which is what branching on
+            // an implied integer column takes besides its own value.
+            const auto canReuse = [&] {
+                if (problem_.col_type[cached] == VarType::Continuous) {
+                    return branching_rule_.canBranchOnImplied(cached, node_primals_out[cached],
+                                                              current_lower[cached],
+                                                              current_upper[cached]);
+                }
+                return current_lower[cached] < current_upper[cached] - 1e-9 &&
+                       !isIntegral(node_primals_out[cached], kIntTol);
+            };
+            if (cached >= 0 && cached < problem_.num_cols && canReuse()) {
                 branch_var = cached;
                 branch_trace.reason = BranchDecisionReason::SiblingReuse;
                 ++search_stats_.sibling_cache_hits;
@@ -5784,6 +5793,7 @@ bool MipSolver::processNodeRound(
     if (!forced_branch) {
         branch_value = node_primals_out[branch_var];
     }
+    node_stats.implied_integer_branchings += problem_.col_type[branch_var] == VarType::Continuous;
 
     const Int depth = node.depth;
     BnbNode solved_node = solvedNode();
@@ -10973,12 +10983,16 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Here for the same reason: a fixing that depends on the incumbent makes no
     // column integer in every solution.
     implied_integers_.clear();
-    if ((implied_integer_cuts_ && cuts_enabled_) || implied_integer_bounds_) {
+    if ((implied_integer_cuts_ && cuts_enabled_) || implied_integer_bounds_ ||
+        implied_integer_branching_) {
         implied_integers_ = ImpliedIntegers::byEquations(problem_);
         if (verbose_) {
             log_.log("Implied integers: %d continuous columns\n",
                      static_cast<Int>(implied_integers_.size()));
         }
+    }
+    if (implied_integer_branching_) {
+        branching_rule_.setImpliedIntegers(implied_integers_);
     }
     std::optional<NodeCutSeparator> node_cuts;
     if (nodeCutsActive() && problem_.hasIntegers()) {
@@ -11612,6 +11626,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_branched = true;
             root_trace_column = branch_var;
             branching_stats_.root_branch_variable = branch_var;
+            lp_stats_.implied_integer_branchings +=
+                problem_.col_type[branch_var] == VarType::Continuous;
             auto [left, right] =
                 createChildren(std::move(root_node), branch_var, root_primals[branch_var]);
             left.lp_bound = right.lp_bound = root_bound;
@@ -11812,6 +11828,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         log_.log("Refuted sides: propagation=%d infeasible_lp=%d cutoff=%d\n",
                  lp_stats_.sides_refuted_by_propagation, lp_stats_.sides_refuted_by_lp,
                  lp_stats_.sides_refuted_by_cutoff);
+    }
+    if (verbose_ && implied_integer_branching_) {
+        log_.log("Implied integer branchings: %d\n", lp_stats_.implied_integer_branchings);
     }
     if (const auto cliques = getCliqueStats(); verbose_ && cliques.num_cliques > 0) {
         log_.log(

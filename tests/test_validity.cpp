@@ -3837,6 +3837,7 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
              s.setCutStrengthening(true);
              s.setImpliedIntegerCuts(true);
              s.setImpliedIntegerBounds(true);
+             s.setImpliedIntegerBranching(true);
              s.setTreeCutsEnabled(true);
              s.setObjectivePropagationEnabled(true);
              PresolveOptions o = s.getRootPresolveOptions();
@@ -4657,6 +4658,8 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
          [](MipSolver& s) { s.setImpliedIntegerCuts(true); }},
         {"implied integer columns' bounds rounded (opt-in)",
          [](MipSolver& s) { s.setImpliedIntegerBounds(true); }},
+        {"implied integer columns branched on (opt-in)",
+         [](MipSolver& s) { s.setImpliedIntegerBranching(true); }},
         {"probing (opt-in) with the default clique table",
          [](MipSolver& s) { s.setProbingEnabled(true); }},
         {"clique table off", [](MipSolver& s) { s.setCliqueTableEnabled(false); }},
@@ -4681,6 +4684,7 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
              s.setCutStrengthening(true);
              s.setImpliedIntegerCuts(true);
              s.setImpliedIntegerBounds(true);
+             s.setImpliedIntegerBranching(true);
              s.setCliqueTableEnabled(true);
              s.setProbingEnabled(true);
              s.setRestartsEnabled(true);

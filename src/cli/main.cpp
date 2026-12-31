@@ -617,6 +617,10 @@ int Cli::run(int argc, char* argv[]) {
             implied_integer_bounds = true;
         } else if (arg == "--no-implied-integer-bounds") {
             implied_integer_bounds = false;
+        } else if (arg == "--implied-integer-branching") {
+            implied_integer_branching = true;
+        } else if (arg == "--no-implied-integer-branching") {
+            implied_integer_branching = false;
         } else if (arg == "--cut-strengthening") {
             cut_strengthening = true;
         } else if (arg == "--no-cut-strengthening") {
@@ -1761,6 +1765,7 @@ int Cli::run(int argc, char* argv[]) {
             solver.setCutStrengthening(cut_strengthening);
             solver.setImpliedIntegerCuts(implied_integer_cuts);
             solver.setImpliedIntegerBounds(implied_integer_bounds);
+            solver.setImpliedIntegerBranching(implied_integer_branching);
             solver.setRootCutRecheck(root_cut_recheck);
             solver.setRootCutOrthogonalSelection(root_cut_orthogonal_selection);
             solver.setRootCutRetryBackoff(root_cut_retry_backoff);

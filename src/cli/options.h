@@ -240,6 +240,7 @@ struct CliOptions {
     const mipx::MipSolver solver_defaults;
     bool implied_integer_cuts = solver_defaults.getImpliedIntegerCuts();
     bool implied_integer_bounds = solver_defaults.getImpliedIntegerBounds();
+    bool implied_integer_branching = solver_defaults.getImpliedIntegerBranching();
     mipx::BranchScoreMode branch_score_mode = solver_defaults.getBranchScoreMode();
     bool strong_branch_lp_budget = solver_defaults.getStrongBranchLpBudgetEnabled();
     bool inherit_bounds = solver_defaults.getInheritBoundsEnabled();

@@ -420,6 +420,8 @@ Tree search (MIP):
                                           before a node's LP finds (default off)
   --[no-]implied-integer-bounds           Round the bounds of a continuous column if an equation
                                           makes it whole (default off)
+  --[no-]implied-integer-branching        Branch also on a continuous column if an equation makes it
+                                          whole (default off)
   --[no-]tree-presolve                    Presolve at some tree nodes of models with integer columns
                                           only (default on)
   --[no-]tree-presolve-auto               Set its controls from the model (default on)

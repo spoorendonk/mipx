@@ -149,6 +149,12 @@ LpProblem randomChain(std::mt19937& rng) {
     return lp;
 }
 
+/// How far randomChain's optimum may be from the enumerated one. The solver takes
+/// a point with a row or an integer column off by 1e-6, and the chain and the
+/// costs multiply that: an error of 1e-6 in the first equation alone is up to
+/// 4 * 1e-6 + 4 * 2e-6 of objective.
+constexpr Real kChainObjectiveTol = 1e-4;
+
 /// randomChain's solutions: for each x, z4 at both ends of its range.
 std::vector<std::vector<Real>> solutionsOf(const LpProblem& lp) {
     std::vector<std::vector<Real>> found;
@@ -399,7 +405,7 @@ TEST_CASE("ImpliedIntegers: the optimum with cuts on marked columns", "[implint]
                 continue;
             }
             REQUIRE(result.status == Status::Optimal);
-            CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(best, 1e-5));
+            CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(best, kChainObjectiveTol));
         }
     }
     CHECK(feasible > 100);
@@ -575,7 +581,7 @@ TEST_CASE("ImpliedIntegers: the optimum with marked columns' bounds rounded",
                 continue;
             }
             REQUIRE(result.status == Status::Optimal);
-            CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(best, 1e-5));
+            CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(best, kChainObjectiveTol));
         }
     }
 }
@@ -624,4 +630,187 @@ TEST_CASE("ImpliedIntegers: conflicts and fixings on rounded bounds keep the opt
     CHECK(fixings > 0);
     CHECK(explained > 0);
     CHECK(learned > 0);
+}
+
+TEST_CASE("ImpliedIntegers: a marked column is a branching candidate beside the integer ones",
+          "[implint][branching]") {
+    // y0 = 3 x1 + 2 x2.
+    LpProblem lp = model({C, I, I}, {{{1, -3, -2}, 0, 0}});
+    lp.obj = {0.0, 0.0, 0.0};
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+
+    struct Setup {
+        bool marked = true;
+        Int probes = 0;
+        Real gain = 9.0;  // Of y0 per unit; 1 of the others.
+        Int threshold = 1;
+        BranchScoreMode mode = BranchScoreMode::LargerGain;
+    };
+    const auto chosen = [&](const std::vector<Real>& point, const Setup& setup) {
+        ReliabilityBranching rule;
+        rule.reset(lp.num_cols);
+        rule.setScoreMode(setup.mode);
+        rule.setReliabilityThreshold(setup.threshold);
+        rule.setStrongBranchProbeBudget(setup.probes);
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            for (const bool up : {false, true}) {
+                rule.updatePseudoCost(j, up, j == 0 ? setup.gain : 1.0);
+            }
+        }
+        if (setup.marked) {
+            rule.setImpliedIntegers(ImpliedIntegers::byEquations(lp));
+        }
+        BranchingTelemetry telemetry;
+        return rule.select(solver, lp, point, lp.col_lower, lp.col_upper, 0.0, false, telemetry)
+            .variable;
+    };
+
+    // With samples enough to be reliable, and without.
+    for (const Int threshold : {1, 4}) {
+        CAPTURE(threshold);
+        CHECK(chosen({1.5, 0.5, 0.0}, {.threshold = threshold}) == 0);
+        CHECK(chosen({1.5, 0.5, 0.0}, {.marked = false, .threshold = threshold}) == 1);
+        // A tie goes to the integer column, though y0 comes first.
+        CHECK(chosen({1.5, 0.5, 0.0}, {.gain = 1.0, .threshold = threshold}) == 1);
+    }
+    // Probes that all find a gain of zero tie as well, and y0, the most
+    // fractional, is probed first.
+    CHECK(chosen({1.5, 0.3, 0.3}, {.probes = 8, .threshold = 4}) == 1);
+    // So do a probed y0 and a reliable integer column. With s3 >= 1.5 - y0 at a
+    // cost of 3, and y0 at 1, y0 <= 1 gains 1 and y0 >= 2 gains 0.5; x1 is
+    // predicted to gain cost / 2.
+    LpProblem priced = model({C, I, I, C}, {{{1, -3, -2, 0}, 0, 0}, {{1, 0, 0, 1}, 1.5, kInf}});
+    priced.obj = {1.0, 0.0, 0.0, 3.0};
+    DualSimplexSolver priced_solver;
+    priced_solver.setVerbose(false);
+    priced_solver.load(priced);
+    REQUIRE(priced_solver.solve().objective == 1.5);
+    for (const auto& [cost, expected] : {std::pair{1.9, 0}, {2.0, 1}, {2.1, 1}}) {
+        CAPTURE(cost);
+        ReliabilityBranching rule;
+        rule.reset(priced.num_cols);
+        rule.setStrongBranchProbeBudget(8);
+        rule.setStrongBranchLpBudgetEnabled(true);
+        rule.setProbeUntilBestReliable(true);
+        rule.setImpliedIntegers(Columns{0});
+        for (const bool up : {false, true}) {
+            rule.updatePseudoCost(0, up, 9.0);
+            for (int k = 0; k < 100; ++k) {
+                rule.updatePseudoCost(1, up, cost);
+            }
+        }
+        BranchingTelemetry telemetry;
+        const std::vector<Real> point = {1.5, 0.5, 0.0, 0.0};
+        CHECK(rule.select(priced_solver, priced, point, priced.col_lower, priced.col_upper, 1.5,
+                          false, telemetry)
+                  .variable == expected);
+        CHECK(telemetry.strong_branch_probes > 0);
+    }
+    // The integer columns are whole: the point is integral.
+    CHECK(chosen({1.5, 1.0, 0.0}, {}) == -1);
+    // Too close to a whole number.
+    CHECK(chosen({2.0 - 5e-5, 0.5, 0.0}, {}) == 1);
+    CHECK(chosen({1.0 + 5e-5, 0.5, 0.0}, {}) == 1);
+    CHECK(chosen({1.0 + 2e-4, 0.5, 0.0}, {}) == 0);
+    // One child would have no whole number within the bounds, where 2 is one
+    // for the tolerance's sake.
+    lp.col_upper[0] = 2.0 - 5e-7;
+    CHECK(chosen({1.5, 0.5, 0.0}, {}) == 1);
+    CHECK(chosen({0.5, 0.5, 0.0}, {}) == 0);
+    lp.col_upper[0] = 100.0;
+    lp.col_lower[0] = 0.5;
+    CHECK(chosen({0.75, 0.5, 0.0}, {}) == 1);
+
+    ReliabilityBranching rule;
+    rule.reset(lp.num_cols);
+    rule.setImpliedIntegers(Columns{0});
+    CHECK(rule.canBranchOnImplied(0, 1.5, 0.0, 9.0));
+    CHECK_FALSE(rule.canBranchOnImplied(1, 1.5, 0.0, 9.0));
+    CHECK_FALSE(rule.canBranchOnImplied(0, kInf, 0.0, kInf));
+    rule.reset(lp.num_cols);
+    CHECK_FALSE(rule.canBranchOnImplied(0, 1.5, 0.0, 9.0));
+}
+
+TEST_CASE("ImpliedIntegers: the optimum with branches on marked columns", "[implint][branching]") {
+    const Int threads = GENERATE(1, 3);
+    CAPTURE(threads);
+    std::mt19937 rng(1151);
+    Int branchings = 0;
+    const auto check = [&](const LpProblem& lp, Real best, Real tol, int t) {
+        for (const bool on : {true, false}) {
+            CAPTURE(t, on);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setGapTolerance(0.0);
+            solver.setPresolve(false);
+            solver.setCutsEnabled(false);
+            solver.setNumThreads(threads);
+            solver.setParallelConflicts(threads > 1);
+            solver.setBoundConflictLearningEnabled(t % 3 != 1);
+            solver.setConflictRayShorteningEnabled(t % 3 != 2);
+            solver.setTightenRefutedSidesEnabled(t % 2 == 1);
+            solver.setImpliedIntegerBounds(t % 4 > 1);
+            solver.setImpliedIntegerBranching(on);
+            solver.load(lp);
+            const auto result = solver.solve();
+            const Int count = solver.getLpStats().implied_integer_branchings;
+            if (on) {
+                branchings += count;
+            } else {
+                CHECK(count == 0);
+            }
+            if (best == kInf) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(best, tol));
+        }
+    };
+    for (int t = 0; t < 40; ++t) {
+        const Assignment model(rng);
+        check(model.lp, model.best, 1e-5, t);
+    }
+    for (int t = 0; t < 100; ++t) {
+        const LpProblem lp = randomChain(rng);
+        Real best = kInf;
+        for (const auto& x : solutionsOf(lp)) {
+            best = std::min(best, activity(Columns{0, 1, 2, 3, 4}, lp.obj, x));
+        }
+        check(lp, best, kChainObjectiveTol, t);
+    }
+    CHECK(branchings > 0);
+}
+
+TEST_CASE("ImpliedIntegers: a node reuses the marked column its sibling branched on",
+          "[implint][branching]") {
+    // Three blocks y = 3 x1 + 2 x2 with s >= 2.5 - y, at a cost of 1 for y and
+    // about 2.2 for s. Each has y = 2.5 in the LP, by x1 = 5/6 alone, as x2 costs
+    // 0.1. It gains 0.5 at y >= 3 and about 0.6 at y <= 2, and 0.5 and 0.125 on
+    // x1. After a branch on y in one block both children stay below the optimum
+    // of 9, with the y of the other two still at 2.5.
+    LpProblem lp = model({C, I, I, C, C, I, I, C, C, I, I, C},
+                         {{{1, -3, -2, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0},
+                          {{1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}, 2.5, kInf},
+                          {{0, 0, 0, 0, 1, -3, -2, 0, 0, 0, 0, 0}, 0, 0},
+                          {{0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0}, 2.5, kInf},
+                          {{0, 0, 0, 0, 0, 0, 0, 0, 1, -3, -2, 0}, 0, 0},
+                          {{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1}, 2.5, kInf}});
+    lp.obj = {1.0, 0.0, 0.1, 2.2, 1.0, 0.0, 0.1, 2.22, 1.0, 0.0, 0.1, 2.24};
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setGapTolerance(0.0);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setNumThreads(1);
+    solver.setImpliedIntegerBranching(true);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, Catch::Matchers::WithinAbs(9.0, 1e-5));
+    CHECK(solver.getLpStats().implied_integer_branchings > 1);
+    CHECK(solver.getSearchStats().sibling_cache_hits > 0);
 }

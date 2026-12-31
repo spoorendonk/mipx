@@ -141,6 +141,9 @@ struct MipLpStats {
     Int sides_refuted_by_propagation = 0;
     Int sides_refuted_by_lp = 0;
     Int sides_refuted_by_cutoff = 0;
+    /// Branchings on continuous columns that equations make whole
+    /// (setImpliedIntegerBranching), the root's included.
+    Int implied_integer_branchings = 0;
     /// Nodes that started from bounds an ancestor found, and the columns those
     /// tightened, summed over the nodes (setInheritBoundsEnabled).
     Int inherited_bound_nodes = 0;
@@ -1731,6 +1734,11 @@ public:
     /// and in reduced-cost fixing. Sub-MIPs leave it off.
     void setImpliedIntegerBounds(bool enabled) { implied_integer_bounds_ = enabled; }
     [[nodiscard]] bool getImpliedIntegerBounds() const { return implied_integer_bounds_; }
+    /// Branch on the same columns too, at nodes where an integer column is
+    /// fractional. Which points count as solutions stays the same. Sub-MIPs
+    /// leave it off.
+    void setImpliedIntegerBranching(bool enabled) { implied_integer_branching_ = enabled; }
+    [[nodiscard]] bool getImpliedIntegerBranching() const { return implied_integer_branching_; }
     void setTreePresolveControls(Int max_depth, Int min_frac, Int depth_frequency) {
         tree_presolve_max_depth_ = std::max<Int>(1, max_depth);
         tree_presolve_min_frac_ = std::max<Int>(1, min_frac);
@@ -2024,6 +2032,7 @@ private:
         Int sides_refuted_by_propagation = 0;
         Int sides_refuted_by_lp = 0;
         Int sides_refuted_by_cutoff = 0;
+        Int implied_integer_branchings = 0;
         Int inherited_bound_nodes = 0;
         std::int64_t inherited_bound_columns = 0;
         std::uint64_t probing_implication_fixings = 0;
@@ -3025,7 +3034,8 @@ private:
     bool cut_strengthening_ = false;
     bool implied_integer_cuts_ = false;
     bool implied_integer_bounds_ = false;
-    /// The columns that either option is about, found before the root's cuts;
+    bool implied_integer_branching_ = false;
+    /// The columns that these options are about, found before the root's cuts;
     /// only read after that, so the tree's threads share it.
     std::vector<Index> implied_integers_;
     MipLpStats lp_stats_{};
