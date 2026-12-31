@@ -956,7 +956,7 @@ std::vector<PresolveCase> presolveCases() {
     cases.push_back({"pairwise dominated columns (opt-in)", pairwise, false});
     PresolveOptions covering = o;
     covering.enable_covering_dominated_columns = true;
-    cases.push_back({"covering dominated columns (opt-in)", covering, false});
+    cases.push_back({"covering dominated columns (MIP default)", covering, false});
     // Weak domination fixes a column with a zero reduced cost, so with no
     // objective it drops feasible points, as dual fixing does.
     PresolveOptions dominated = o;

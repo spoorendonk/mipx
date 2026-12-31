@@ -817,7 +817,8 @@ struct PresolveOptions {
     /// equation: else it is a packing row of the complements too. On such a
     /// model one column often meets every row of another at no greater cost.
     /// enable_pairwise_dominated_columns runs the rule on these models too.
-    /// Off by default.
+    /// On for a MIP, in mip(), but not in MipSolver's sub-MIPs, where it was
+    /// not measured.
     bool enable_covering_dominated_columns = false;
     /// Late rounds (#982): on a MIP, the rounds go on past setMaxRounds()'s
     /// cap, which HiGHS does not have, while they still change enough. In a
@@ -878,6 +879,10 @@ struct PresolveOptions {
     /// solved 6, all results correct, at a mean gap of 43.9% with them against
     /// 45.3% without. On its own, on the #705 panel (#883), probing solved 16
     /// of 40 runs against 18, in 1.19 times the time.
+    /// Dominated columns on set covering models are on with thin evidence. On
+    /// permuted copies of the models that they change, more were solved with
+    /// them and none fewer, but the lower mean gap rests on one model, and
+    /// irp, solved either way, takes twice as long.
     [[nodiscard]] static PresolveOptions mip() {
         PresolveOptions o;
         o.enable_sparsify = true;
@@ -889,6 +894,7 @@ struct PresolveOptions {
         o.enable_parity_fixing = true;
         o.enable_dual_fixing_complement = true;
         o.enable_probing = true;
+        o.enable_covering_dominated_columns = true;
         return o;
     }
 

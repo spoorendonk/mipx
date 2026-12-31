@@ -103,7 +103,7 @@ Presolve:
                                           Fix a column that another one dominates (default off)
   --[no-]presolve-covering-dominated-columns
                                           The same, only where most rows are set covering or
-                                          partitioning (MIP) (default off)
+                                          partitioning (MIP) (default off, on for a MIP)
   --[no-]presolve-late-rounds             Go on past the round limit while rounds still reduce
                                           enough (MIP) (default off)
   --[no-]presolve-doubleton-fill-in       Let a two-entry equation's substitution add entries to

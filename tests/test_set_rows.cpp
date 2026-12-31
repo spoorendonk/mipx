@@ -162,6 +162,10 @@ TEST_CASE("Set rows: dominated columns on covering models alone", "[presolve][se
         (void)presolver.presolve(lp);
         return presolver.stats().pairwise_dominated_col_changes;
     };
+    CHECK(PresolveOptions::mip().enable_covering_dominated_columns);
+    CHECK_FALSE(PresolveOptions::mip().enable_pairwise_dominated_columns);
+    CHECK_FALSE(PresolveOptions{}.enable_covering_dominated_columns);
+    CHECK_FALSE(PresolveOptions::dualSimplex().enable_covering_dominated_columns);
     constexpr int kRows = 8;
     constexpr int kCols = 16;
     for (const bool covering : {true, false}) {

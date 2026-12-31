@@ -829,6 +829,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
     PresolveOptions expected = PresolveOptions::mip();
     expected.enable_probing = false;
     expected.enable_aggregator_long_pass = false;
+    expected.enable_covering_dominated_columns = false;
     REQUIRE(lp.hasIntegers());
     CHECK(loaded() == expected);
     // With every integer column fixed away it is an LP, with an LP's rules.
@@ -1014,6 +1015,7 @@ TEST_CASE("Sub-MIP presolve: the aggregator's refusal limit reaches it", "[roots
         PresolveOptions expected = PresolveOptions::mip();
         expected.enable_probing = share > 0.0;
         expected.enable_aggregator_long_pass = false;
+        expected.enable_covering_dominated_columns = false;
         expected.aggregator_fill_refusals = 7;
         CHECK(sub.getRootPresolveOptions() == expected);
         // Without integers it is an LP, with an LP's rules.

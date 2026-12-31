@@ -92,10 +92,20 @@ turn on.
   tree (beasleyC3); on the 25 drawn models the time was 1.02, with misc07 from
   40 to 58 s, neos-585467 from 7 to 14 s and n13-3 from 4 to 8 s. Sub-MIPs were
   measured without the four, so `loadSubMip()` turns them off.
+- **Dominated columns on covering models are on for a MIP on thin evidence**
+  (#1137, `--presolve-covering-dominated-columns`). Judged on the 20 models that
+  they change, four permuted copies each, 300 s, one thread: 17 of 80 runs
+  solved against 13, no model fewer; mean gap 36.12 % against 36.88 %, with
+  rail507 and fast0507 as one model. That gap rests on neos-3402294-bobin:
+  without it the mean is 0.16 points worse, a reading made after the result.
+  irp takes 2.1 times as long on all four copies. The time ratio, 0.990 with a
+  standard error of 26 %, says little. Sub-MIPs were measured without the rule,
+  so `loadSubMip()` turns it off.
 - **Sub-MIPs have a whole solve's defaults** (#1094,
   `--submip-defaults-share 0.01`), all but the tableau cuts, #1108's four, a
-  clique table above 2000 binaries, the root restart and the cut LPs' cost
-  perturbations. It passed #909's rule at one thread, on the panel and on 27
+  clique table above 2000 binaries, the root restart, the cut LPs' cost
+  perturbations, the aggregator's long pass (#1119) and the dominated columns
+  on covering models (#1137). It passed #909's rule at one thread, on the panel and on 27
   held-out models, but no gain in the gap is shown: without one of the 81
   held-out copies (supportcase7-p2) and the two on which an arm was killed past
   the time limit, the mean gap is 54.79 against main's 54.45 %, and by copy 11

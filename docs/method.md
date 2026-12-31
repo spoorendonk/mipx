@@ -30,6 +30,7 @@ integer columns are rounded inwards.
   \EndIf
   \If{MIP and nothing holds these back}
     \State fix parities; enumerate short binary rows; probe binary columns
+    \State mostly covering or partitioning rows: fix dominated columns
   \EndIf
 \Until{nothing changed, or after 20 rounds}
 \State LP: put back the tightened bounds that the remaining rows imply
@@ -39,6 +40,7 @@ integer columns are rounded inwards.
 
 - The rules are largely those of [Achterberg et al. (2020)](https://doi.org/10.1287/ijoc.2018.0857), several of them translated from HiGHS. On a MIP, aggregator changes that remove at most 0.05% of the rows and of the columns, and those of sparsify, do not hold the later stages back. Also on a MIP, where a pass of the aggregator would end because its substitutions add too many entries, it tries more of them and keeps the result only if that at least halves the entries left.
 - **Probing** propagates each binary column at 1 and at 0, the most promising first. A side that fails fixes the column; a binary column that a side fixes gives a clique of two; a column that both sides fix, at different values, is substituted; any other column takes the union of its two ranges. It stops on a count of its work, not on time.
+- **Dominated columns:** a column is fixed where another one costs no more and does at least as much in every row. This runs only where at least half of the rows left ask for at least or exactly one of their binary columns. It can remove most columns of a set covering model, but a few models take longer with it.
 - **Postsolve** maps a solution of the reduced model back through the recorded reductions. `mipx-solve` checks an LP's point in the model as loaded, and solves that without presolve if presolve added a violation above $10^{-6}$.
 - The rules also depend on the LP method: with `--pdlp`, `--concurrent-root` or a barrier that may use the GPU, an LP is presolved without the aggregator; with `--barrier`, without the bound tightening by activities.
 
@@ -54,6 +56,7 @@ integer columns are rounded inwards.
 | `--presolve-enumeration` | on (MIP only) | on, off |
 | `--presolve-probing` | off; on for a MIP | on, off |
 | `--presolve-probing-time` | none | seconds |
+| `--presolve-covering-dominated-columns` | off; on for a MIP | on, off |
 
 Each switch is `--presolve-x` for on and `--no-presolve-x` for off.
 
