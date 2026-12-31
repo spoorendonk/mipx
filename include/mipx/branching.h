@@ -517,6 +517,22 @@ public:
         pseudocost_fallback_ = std::max<Real>(1e-8, fallback);
     }
     void setSymmetryManager(const SymmetryManager* manager) { symmetry_manager_ = manager; }
+    /// Continuous columns, sorted, that equations over integer columns make
+    /// whole, to be candidates beside the integer ones. reset() clears them.
+    /// They are scored as integer columns are, and lose a tie to one. A
+    /// selection takes none unless an integer column is fractional: without
+    /// one the point is integral, whatever these columns' values.
+    void setImpliedIntegers(std::span<const Index> cols) {
+        implied_integers_.assign(cols.begin(), cols.end());
+    }
+    /// How far from a whole number such a column's value has to be. A solution
+    /// holds the column to within 1e-5 of one, so both children exclude the LP
+    /// point by far more than that.
+    static constexpr Real kImpliedMinDistance = 1e-4;
+    /// Whether column @p var is one of them and may be branched on at @p value:
+    /// that is far enough from a whole number, and either child has a whole
+    /// number within these bounds, which need not be whole themselves.
+    [[nodiscard]] bool canBranchOnImplied(Index var, Real value, Real lower, Real upper) const;
 
     /// Whether both sides have enough observations to go without a probe: cost
     /// samples, and in Hybrid mode the probes that closed the side, which the
@@ -712,6 +728,7 @@ private:
         RankScore pseudo_score;
         Real prefilter_score = 0.0;
         bool reliable = false;
+        bool implied = false;  // One of implied_integers_.
         // With probesRivals(): whether it may beat the best-scored column.
         // Empty for one that cannot be tested.
         std::optional<bool> rival{};
@@ -719,7 +736,11 @@ private:
         [[nodiscard]] bool winsHistoryTie(const Candidate& other, bool objective_only) const {
             const auto score = objective_only ? objective_score : pseudo_score;
             const auto other_score = objective_only ? other.objective_score : other.pseudo_score;
-            return score > other_score || (score == other_score && var < other.var);
+            return score > other_score || (score == other_score && precedes(other));
+        }
+        // The order of two with the same score.
+        [[nodiscard]] bool precedes(const Candidate& other) const {
+            return implied != other.implied ? !implied : var < other.var;
         }
     };
 
@@ -758,6 +779,7 @@ private:
         return isIntegral(primal_values[canon]);
     }
 
+    std::vector<Index> implied_integers_;
     std::vector<PseudoCost> pseudocosts_;
     std::vector<ColumnHistory> histories_;
     RunningMean average_cost_;

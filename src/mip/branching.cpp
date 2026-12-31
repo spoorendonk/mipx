@@ -99,6 +99,7 @@ Index FirstFractionalBranching::select(std::span<const Real> primal_values,
 void ReliabilityBranching::reset(Index num_cols) {
     pseudocosts_.assign(static_cast<std::size_t>(std::max<Index>(0, num_cols)), PseudoCost{});
     histories_.assign(pseudocosts_.size(), ColumnHistory{});
+    implied_integers_.clear();
     average_cost_ = {};
     average_inferences_ = {};
     total_cutoffs_ = 0;
@@ -109,6 +110,14 @@ void ReliabilityBranching::reset(Index num_cols) {
     yield_iterations_ = 0;
     yield_probed_ = 0;
     yield_paid_ = 0;
+}
+
+bool ReliabilityBranching::canBranchOnImplied(Index var, Real value, Real lower, Real upper) const {
+    const Real down = std::floor(value);
+    const Real up = std::ceil(value);
+    return std::isfinite(value) && value - down > kImpliedMinDistance &&
+           up - value > kImpliedMinDistance && down >= lower && up <= upper &&
+           std::ranges::binary_search(implied_integers_, var);
 }
 
 void ReliabilityBranching::stepBudgetShare(const BranchingTelemetry& solve) {
@@ -829,25 +838,18 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     const bool score_conflicts =
         !hybrid && conflict_activity.size() == static_cast<std::size_t>(problem.num_cols);
 
-    for (Index j = 0; j < problem.num_cols; ++j) {
-        if (problem.col_type[j] == VarType::Continuous)
-            continue;
-        if (col_lower[j] >= col_upper[j] - 1e-12)
-            continue;
-
+    const auto addCandidate = [&](Index j, bool implied) {
         const Real value = primal_values[j];
-        if (isIntegral(value))
-            continue;
-
         const Real floor_v = std::floor(value);
         const Real ceil_v = std::ceil(value);
         const Real down_dist = std::max<Real>(0.0, value - floor_v);
         const Real up_dist = std::max<Real>(0.0, ceil_v - value);
         if (down_dist <= 1e-8 || up_dist <= 1e-8)
-            continue;
+            return;
 
         Candidate c;
         c.var = j;
+        c.implied = implied;
         c.value = value;
         c.down_dist = down_dist;
         c.up_dist = up_dist;
@@ -855,10 +857,24 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         c.down_gain = down_dist * safeDownCost(j);
         c.up_gain = up_dist * safeUpCost(j);
         candidates.push_back(c);
+    };
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        if (problem.col_type[j] == VarType::Continuous)
+            continue;
+        if (col_lower[j] >= col_upper[j] - 1e-12)
+            continue;
+        if (!isIntegral(primal_values[j])) {
+            addCandidate(j, false);
+        }
     }
 
     if (candidates.empty())
         return selection;
+    for (const Index j : implied_integers_) {
+        if (canBranchOnImplied(j, primal_values[j], col_lower[j], col_upper[j])) {
+            addCandidate(j, true);
+        }
+    }
 
     if (histories.dual_degeneracy != nullptr) {
         histories.dual_degeneracy->record(lp.measureDualDegeneracy());
@@ -907,7 +923,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             if (a.prefilter_score != b.prefilter_score) {
                 return a.prefilter_score > b.prefilter_score;
             }
-            return a.var < b.var;
+            return a.precedes(b);
         });
         const auto listed =
             std::span(candidates)
@@ -923,7 +939,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         for (const auto& c : shortlist) {
             const RankScore best_score =
                 best ? best->pseudo_score : RankScore{-kInf, c.pseudo_score.exponent};
-            if (c.reliable && c.pseudo_score > best_score) {
+            const bool wins_tie =
+                best != nullptr && best->implied && !c.implied && c.pseudo_score == best_score;
+            if (c.reliable && (wins_tie || c.pseudo_score > best_score)) {
                 best = &c;
             }
         }
@@ -1260,8 +1278,13 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         std::optional<RankScore> best_score;
         std::optional<RankScore> competing_score;
         std::array<std::optional<LookaheadPair>, 2> lookahead_pairs;
+        const auto isImplied = [&](Index variable) {
+            return std::ranges::binary_search(implied_integers_, variable);
+        };
         const auto consider = [&](Index variable, RankScore score) {
-            if (score > best_score.value_or(RankScore{-kInf, score.exponent})) {
+            const bool wins_tie = !implied_integers_.empty() && best_score == score &&
+                                  isImplied(*winner) && !isImplied(variable);
+            if (wins_tie || score > best_score.value_or(RankScore{-kInf, score.exponent})) {
                 if (trace) {
                     competing_score = best_score;
                 }
@@ -1544,7 +1567,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             best_reliable = bestReliable();
             if (best_reliable != nullptr) {
                 const auto score = best_reliable->pseudo_score;
-                if (!best_score || score > *best_score) {
+                const bool wins_tie =
+                    !best_reliable->implied && best_score == score && isImplied(*winner);
+                if (!best_score || wins_tie || score > *best_score) {
                     winner = -1;
                 } else if (trace && (!competing_score || score > *competing_score)) {
                     competing_score = score;
@@ -1798,7 +1823,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                                               if (a.pseudo_score != b.pseudo_score) {
                                                   return a.pseudo_score < b.pseudo_score;
                                               }
-                                              return a.var > b.var;
+                                              return b.precedes(a);
                                           });
 
     selection.variable = (best_it == shortlist.end()) ? -1 : best_it->var;
