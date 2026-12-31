@@ -52,7 +52,6 @@ void dropWholeSolveDefaults(MipSolver& sub_solver, const SubMipSettings& setting
 }  // namespace
 
 void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSettings& settings) {
-    sub_solver.setDualRowPriceActualWork(settings.row_price_actual_work);
     sub_solver.setLpOptions(settings.lp_options);
     sub_solver.setRootLpWorkCap(settings.root_lp_work_cap);
     if (settings.retain_dse) {
@@ -552,7 +551,6 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
     MipResult result =
         solveSubMip(sub,
                     {.lp_options = lpOptions(),
-                     .row_price_actual_work = dual_row_price_actual_work_,
                      .retain_dse = dual_retain_dse_weights_,
                      .seed = heuristic_seed_ ^ mixHash(salt),
                      .node_limit = node_limit,

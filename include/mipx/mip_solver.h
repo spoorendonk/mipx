@@ -1050,8 +1050,6 @@ public:
     // and why this is off: at a cap of 1e10 it changes too few models to judge.
     void setRootLpFolding(bool enabled) { root_lp_folding_ = enabled; }
     [[nodiscard]] bool getRootLpFolding() const { return root_lp_folding_; }
-    /// Charge dual-simplex pivot-row assembly for the work it performs.
-    void setDualRowPriceActualWork(bool enabled) { dual_row_price_actual_work_ = enabled; }
     /// Keep DSE weights in every dual simplex the search creates, overriding
     /// the LP options' retain_dse_weights; until called, theirs applies (off
     /// in mip(), on in a pure LP's DualSimplexOptions{}, #666).
@@ -2840,7 +2838,6 @@ private:
     static constexpr std::uint64_t kRootLpWorkCap = 10'000'000'000;
     static constexpr double kRootFoldMaxNonzeros = 0.9;  // see setRootLpFolding()
     std::optional<std::uint64_t> root_lp_work_cap_;      // unset: see getRootLpWorkCap()
-    bool dual_row_price_actual_work_ = false;
     // Unset: the LP options' own retain_dse_weights (#666).
     std::optional<bool> dual_retain_dse_weights_;
     BarrierAlgorithm barrier_algorithm_ = BarrierAlgorithm::Auto;

@@ -1108,8 +1108,6 @@ int Cli::run(int argc, char* argv[]) {
             dual_lu_work_refactor_ratio = std::atof(argv[++i]);
         } else if (arg == "--dual-dense-row-price") {
             dual_dense_row_price = true;
-        } else if (arg == "--dual-row-price-actual-work") {
-            dual_row_price_actual_work = true;
         } else if (arg == "--dual-row-price-nonbasic") {
             dual_row_price_nonbasic = true;
         } else if (arg == "--dual-no-row-price-nonbasic") {
@@ -1159,8 +1157,6 @@ int Cli::run(int argc, char* argv[]) {
                 return 1;
             }
             dual_final_primal_tol = tol;
-        } else if (arg == "--dual-chuzr-division-free") {
-            dual_chuzr_division_free = true;
         } else if (arg == "--dual-option" && i + 1 < argc) {
             const std::string assignment = argv[++i];
             mipx::DualSimplexOptions check;
@@ -1540,7 +1536,6 @@ int Cli::run(int argc, char* argv[]) {
             solver.setPresolve(presolve);
             solver.setRootPresolveOptions(presolve_opts);
             solver.setCutsEnabled(cuts_enabled);
-            solver.setDualRowPriceActualWork(dual_row_price_actual_work);
             if (dual_retain_dse_weights) {
                 solver.setDualRetainDseWeights(*dual_retain_dse_weights);
             }
@@ -1553,15 +1548,13 @@ int Cli::run(int argc, char* argv[]) {
                 // Last, as on an LP solve, and on top of the search's own
                 // options, mip(), not an LP's.
                 auto lp_opts = solver.getLpOptions();
-                lp_opts.row_price_actual_work = dual_row_price_actual_work;
                 setIfGiven(lp_opts.retain_dse_weights, dual_retain_dse_weights);
                 for (const auto& assignment : dual_option_assignments) {
                     // Checked when parsed, so this cannot fail.
                     (void)mipx::setDualSimplexOption(lp_opts, assignment);
                 }
                 solver.setLpOptions(lp_opts);
-                // The solver sets these two over its LP options.
-                solver.setDualRowPriceActualWork(lp_opts.row_price_actual_work);
+                // The solver sets this one over its LP options.
                 solver.setDualRetainDseWeights(lp_opts.retain_dse_weights);
             }
             if (lp_mode == LpMode::Barrier) {
@@ -2549,7 +2542,6 @@ int Cli::run(int argc, char* argv[]) {
                 setIfGiven(dopts.lu_logical_first, dual_lu_logical_first);
                 setIfGiven(dopts.lu_work_refactor_ratio, dual_lu_work_refactor_ratio);
                 dopts.force_dense_pivot_row = dual_dense_row_price;
-                dopts.row_price_actual_work = dual_row_price_actual_work;
                 dopts.actual_work_counter = dual_path_stats;
                 dopts.actual_work_times = dual_work_times;
                 setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
@@ -2567,7 +2559,6 @@ int Cli::run(int argc, char* argv[]) {
                         dopts.dse_fallback_rule = mipx::DseFallbackRule::HiGHS;
                     }
                 }
-                dopts.chuzr_division_free = dual_chuzr_division_free;
                 for (const auto& assignment : dual_option_assignments) {
                     // Checked when parsed, so this cannot fail.
                     (void)mipx::setDualSimplexOption(dopts, assignment);
@@ -2913,8 +2904,6 @@ int Cli::run(int argc, char* argv[]) {
                         static_cast<int>(rps.fill_in_fallbacks));
             }
             if (run.dse_fallbacks && verbose) {
-                // The cost check reads work units, so a benchmark of
-                // --dual-row-price-actual-work compares these (#379).
                 log.log(
                     "DSE fallbacks: %d on cost, %d on degeneracy, %d on density, %d on "
                     "weight error; %d back to DSE on a Devex stall\n",

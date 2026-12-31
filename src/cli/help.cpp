@@ -150,7 +150,7 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
     const char* const scaling[] = {"auto", "equilibration", "geomean", "ruiz", "pow2"};
     return {
         "Dual simplex (LPs; on a MIP only --dual-option, "
-        "--dual-retain-dse-weights, --dual-row-price-actual-work and --dual-devex-stall-switch)",
+        "--dual-retain-dse-weights and --dual-devex-stall-switch)",
         {
             {"--dual-option", "NAME=VALUE",
              "Set a DualSimplexOptions field by its name, after every other --dual option. "
@@ -178,9 +178,6 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
             {"--dual-highs-devex-framework", "",
              "Reset the Devex framework when a weight is far off, as HiGHS, not every 200 pivots",
              onOff(c.dual_highs_devex_framework)},
-            {"--dual-chuzr-division-free", "",
-             "Compare candidate rows without dividing by their weights",
-             onOff(c.dual_chuzr_division_free)},
             {"--dual-scaling", "auto|equilibration|geomean|ruiz|pow2", "Scaling of the LP",
              nameOf(lp.scaling_strategy, scaling)},
             {"--dual-[no-]box-phase1", "",
@@ -233,9 +230,6 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
             {"--dual-[no-]row-price-nonbasic", "",
              "Compute the pivot row over the nonbasic columns only",
              onOff(lp.row_price_nonbasic_only)},
-            {"--dual-row-price-actual-work", "",
-             "Count a pivot row as the work it took, not as the whole matrix",
-             onOff(c.dual_row_price_actual_work)},
             {"--dual-final-dual-tol", "T",
              "Hold reduced costs to T at the final clean-up, below 1e-7. 0 turns it off",
              number(lp.final_dual_tolerance)},

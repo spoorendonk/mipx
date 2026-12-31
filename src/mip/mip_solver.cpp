@@ -126,9 +126,8 @@ void setLpDeadline(DualSimplexSolver& lp, Deadline deadline) {
 }
 
 void setLpPricingOptions(DualSimplexSolver& lp, const DualSimplexOptions& lp_options,
-                         bool row_price_actual_work, std::optional<bool> retain_dse) {
+                         std::optional<bool> retain_dse) {
     auto opts = lp_options;
-    opts.row_price_actual_work = row_price_actual_work;
     // Unless setDualRetainDseWeights was called, the options' own value: an
     // LP's defaults keep the weights (#666), the search's, mip(), do not.
     opts.retain_dse_weights = retain_dse.value_or(lp_options.retain_dse_weights);
@@ -994,11 +993,10 @@ struct LpLightGuide {
 // means no limit.
 std::optional<LpLightGuide> solveLpLightGuide(const LpProblem& problem, double seconds,
                                               const DualSimplexOptions& lp_options,
-                                              bool row_price_actual_work,
                                               std::optional<bool> retain_dse) {
 #ifdef MIPX_HAS_LP_LIGHT
     DualSimplexSolver lp;
-    setLpPricingOptions(lp, lp_options, row_price_actual_work, retain_dse);
+    setLpPricingOptions(lp, lp_options, retain_dse);
     lp.load(problem);
     lp.setVerbose(false);
     setLpTimeLimit(lp, seconds);
@@ -1016,7 +1014,6 @@ std::optional<LpLightGuide> solveLpLightGuide(const LpProblem& problem, double s
     (void)problem;
     (void)seconds;
     (void)lp_options;
-    (void)row_price_actual_work;
     (void)retain_dse;
     return std::nullopt;
 #endif
@@ -1026,7 +1023,7 @@ std::optional<HeuristicSolution> runLpLightFpr(
     const LpProblem& problem, std::span<const Index> discrete_vars,
     std::span<const Real> lp_primals, std::span<const Real> reduced_costs, std::mt19937_64& rng,
     Real incumbent, double& work_units, Deadline deadline, const DualSimplexOptions& lp_options,
-    bool row_price_actual_work, std::optional<bool> retain_dse) {
+    std::optional<bool> retain_dse) {
     // Scylla-style LP-light FPR: LP-fractionality ranking + fix/propagate/repair,
     // with an in-repo mipx sub-MIP neighborhood polish step. The sub-MIP gets
     // the smaller of its own budget and the time `deadline` leaves (#355).
@@ -1108,7 +1105,6 @@ std::optional<HeuristicSolution> runLpLightFpr(
         const auto sub_result =
             solveSubMip(sub,
                         {.lp_options = lp_options,
-                         .row_price_actual_work = row_price_actual_work,
                          .retain_dse = retain_dse,
                          .seed = static_cast<std::uint64_t>(rng() ^ 0x9e3779b97f4a7c15ULL),
                          .node_limit = 128},
@@ -3296,8 +3292,7 @@ std::optional<HeuristicSolution> MipSolver::completeIncumbent(
     }
     if (any_continuous) {
         DualSimplexSolver completion;
-        setLpPricingOptions(completion, lpOptions(), dual_row_price_actual_work_,
-                            dual_retain_dse_weights_);
+        setLpPricingOptions(completion, lpOptions(), dual_retain_dse_weights_);
         completion.setVerbose(false);
         setLpDeadline(completion, deadline);
         completion.setIterationLimit(std::max<Int>(1000, 2 * (model.num_rows + model.num_cols)));
@@ -5856,7 +5851,7 @@ void MipSolver::loadOnLpDefaults(DualSimplexSolver& fresh, const DualSimplexSolv
     options.deadline = lp.getOptions().deadline;
     options.final_primal_tolerance = 0.0;  // as in lpOptions()
     // Before load(), which scales by them.
-    setLpPricingOptions(fresh, options, dual_row_price_actual_work_, dual_retain_dse_weights_);
+    setLpPricingOptions(fresh, options, dual_retain_dse_weights_);
     fresh.load(model);
 }
 
@@ -6672,7 +6667,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     }
     const auto root_lp_basis = root_lp.getBasis();
     const auto loadWorkerLp = [&](DualSimplexSolver& lp) {
-        setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
+        setLpPricingOptions(lp, lpOptions(), dual_retain_dse_weights_);
         lp.load(problem_);
         lp.addRows(root_cut_rows.starts, root_cut_rows.col_indices, root_cut_rows.values,
                    root_cut_rows.lower, root_cut_rows.upper);
@@ -7900,7 +7895,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& /*root_lp*/, NodeQueue& q
     }
     // Need a mutable LP solver for serial path.
     DualSimplexSolver lp;
-    setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
+    setLpPricingOptions(lp, lpOptions(), dual_retain_dse_weights_);
     lp.load(problem_);
     auto root_result = lp.solve();
     total_lp_iters += root_result.iterations;
@@ -9078,8 +9073,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         std::vector<Real> point;
         auto solveLp = [&](const LpProblem& model) {
             DualSimplexSolver lp;
-            setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_,
-                                dual_retain_dse_weights_);
+            setLpPricingOptions(lp, lpOptions(), dual_retain_dse_weights_);
             lp.load(model);
             lp.setVerbose(verbose_);
             setLpTimeLimit(lp, timeLeft());
@@ -9577,8 +9571,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         std::optional<LpLightGuide> lp_light_guide;
         if (pre_root_stats_.lp_light_available) {
             lp_light_guide =
-                solveLpLightGuide(problem_, timeLeft(), lpOptions(), dual_row_price_actual_work_,
-                                  dual_retain_dse_weights_);
+                solveLpLightGuide(problem_, timeLeft(), lpOptions(), dual_retain_dse_weights_);
             if (lp_light_guide.has_value()) {
                 pre_root_stats_.lp_light_lp_solves = 1;
                 pre_root_stats_.lp_light_lp_iterations = lp_light_guide->iterations;
@@ -9937,11 +9930,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                         if (!run_lp_light_arms) {
                             break;
                         }
-                        out.candidate =
-                            runLpLightFpr(round_problem, discrete_vars, lp_light_primals,
-                                          lp_light_reduced_costs, round_rng, incumbent_for_round,
-                                          out.local_work, Deadline::after(timeLeft()), lpOptions(),
-                                          dual_row_price_actual_work_, dual_retain_dse_weights_);
+                        out.candidate = runLpLightFpr(
+                            round_problem, discrete_vars, lp_light_primals, lp_light_reduced_costs,
+                            round_rng, incumbent_for_round, out.local_work,
+                            Deadline::after(timeLeft()), lpOptions(), dual_retain_dse_weights_);
                         break;
                     }
                     case PreRootArm::LpLightDiving: {
@@ -10192,7 +10184,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     // Solve root LP.
     DualSimplexSolver lp;
-    setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
+    setLpPricingOptions(lp, lpOptions(), dual_retain_dse_weights_);
     lp.load(problem_);
     lp.setVerbose(false);
 
@@ -10278,7 +10270,6 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             solver.load(problem_);
             solver.setVerbose(false);
             auto opts = solver.getOptions();
-            opts.row_price_actual_work = dual_row_price_actual_work_;
             opts.retain_dse_weights =
                 dual_retain_dse_weights_.value_or(lp_options_.retain_dse_weights);
             opts.stop_flag = stop_flag;

@@ -15,7 +15,6 @@ namespace mipx {
 /// the root sub-MIPs (#718, #765) share it.
 struct SubMipSettings {
     const DualSimplexOptions& lp_options;
-    bool row_price_actual_work = false;
     std::optional<bool> retain_dse = std::nullopt;
     std::uint64_t seed = 0;
     Int node_limit = 0;

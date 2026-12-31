@@ -1192,15 +1192,6 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     opts.triangular_crash_min_pivot = 1e-2;
     opts.enable_simd_kernels = false;
     opts.simd_min_length = 16;
-    opts.enable_sip_parallel_dual_scan = true;
-    opts.sip_parallel_min_nonbasic = 1;
-    opts.sip_parallel_grain = 32;
-    opts.sip_parallel_min_threads = 2;
-    opts.sip_parallel_disable_on_stall = true;
-    opts.sip_parallel_stall_pivots = 4;
-    opts.enable_sip_parallel_chuzr = true;
-    opts.sip_parallel_min_rows = 1;
-    opts.sip_parallel_row_grain = 16;
     solver.setOptions(opts);
 
     const auto& applied = solver.getOptions();
@@ -1245,16 +1236,7 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     CHECK(applied.triangular_crash == TriangularCrash::Network);
     CHECK(applied.triangular_crash_min_pivot == 1e-2);
     CHECK_FALSE(applied.enable_simd_kernels);
-    CHECK(applied.enable_sip_parallel_dual_scan);
-    CHECK(applied.enable_sip_parallel_chuzr);
     CHECK(applied.simd_min_length == 16);
-    CHECK(applied.sip_parallel_min_nonbasic == 1);
-    CHECK(applied.sip_parallel_grain == 32);
-    CHECK(applied.sip_parallel_min_threads == 2);
-    CHECK(applied.sip_parallel_disable_on_stall);
-    CHECK(applied.sip_parallel_stall_pivots == 4);
-    CHECK(applied.sip_parallel_min_rows == 1);
-    CHECK(applied.sip_parallel_row_grain == 16);
 
     solver.load(lp);
     auto result = solver.solve();
@@ -4703,30 +4685,6 @@ TEST_CASE("DualSimplex: HiGHS's Devex framework begins at the switch from DSE",
     CHECK(stats.devex_frameworks >= 1);
 }
 
-TEST_CASE("DualSimplex: the division-free CHUZR compare reaches the same optimum",
-          "[dual_simplex][chuzr]") {
-    const auto lp = buildBoxedRangedLP(40, 120);
-
-    // m > best * w may pick another row on a near-tie than m / w > best, so
-    // the path can differ; the optimum cannot (#562).
-    for (const auto pricing : {PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
-        auto solveWith = [&](bool division_free) {
-            DualSimplexOptions opts;
-            opts.pricing = pricing;
-            opts.retain_dse_weights = pricing == PricingStrategy::SteepestEdge;
-            opts.chuzr_division_free = division_free;
-            DualSimplexSolver solver;
-            solver.setVerbose(false);
-            solver.setOptions(opts);
-            solver.load(lp);
-            const auto result = solver.solve();
-            REQUIRE(result.status == Status::Optimal);
-            return result.objective;
-        };
-        CHECK_THAT(solveWith(true), Catch::Matchers::WithinRel(solveWith(false), 1e-9));
-    }
-}
-
 static LpProblem buildBlockDiagonalLP(Index num_blocks, Index cols_per_block);
 
 TEST_CASE("DualSimplex: CHUZC's short candidate list keeps the path", "[dual_simplex][chuzc]") {
@@ -5250,12 +5208,12 @@ TEST_CASE("DualSimplex: force_dense_pivot_row option round-trips",
     CHECK(stats.ema_alpha_density == 0.0);
 }
 
-// #379: row_price_actual_work charges each assembly the rows it visits and
-// the nonzeros it multiplies, in place of the whole matrix. It changes the
-// accounting only: the pivots, and so the optimum and basis, stay the same.
-// The default flat charge cannot see which kernel ran; the actual one can.
-TEST_CASE("DualSimplex: row_price_actual_work charges the kernel's own work",
-          "[dual_simplex][row_price]") {
+// The second work counter charges each assembly the rows it visits and the
+// nonzeros it multiplies (#379), where the work units take the whole matrix
+// and so cannot see which kernel ran.
+TEST_CASE("DualSimplex: actual_work_counter charges the row price kernel's own work",
+          "[dual_simplex][row_price][work]") {
+    using Stats = DualSimplexSolver::ActualWorkStats;
     // A column-generation master that stays hyper-sparse from the slack
     // basis, so the adaptive kernel takes the sparse path on its pivots.
     const auto lp = readMps(testDataDir() + "/grid2_master_0001.mps");
@@ -5264,56 +5222,56 @@ TEST_CASE("DualSimplex: row_price_actual_work charges the kernel's own work",
         LpResult result;
         std::vector<BasisStatus> basis;
         DualSimplexSolver::RowPriceStats stats;
-        DualSimplexSolver::DseFallbackStats dse;
+        std::uint64_t row_price = 0;
+        std::uint64_t ticks = 0;
     };
-    auto solve = [&](bool actual_work, bool force_dense) {
+    auto solve = [&](bool force_dense) {
         DualSimplexSolver solver;
         solver.setVerbose(false);
         DualSimplexOptions opts;
-        opts.dse_fallback_rule = DseFallbackRule::Cost;  // the rule that reads work units
-        opts.row_price_actual_work = actual_work;
+        opts.actual_work_counter = true;
         opts.force_dense_pivot_row = force_dense;
         solver.setOptions(opts);
         solver.load(lp);
-        Run run{solver.solve(), {}, solver.getRowPriceStats(), solver.getDseFallbackStats()};
+        Run run{solver.solve(),
+                {},
+                solver.getRowPriceStats(),
+                solver.getActualWorkStats().phase[Stats::RowPrice].loops,
+                solver.workUnits().ticks()};
         run.basis = solver.getBasis();
         return run;
     };
-    const Run flat = solve(false, false);
-    const Run flat_dense = solve(false, true);
-    const Run actual = solve(true, false);
-    const Run actual_dense = solve(true, true);
+    const Run adaptive = solve(false);
+    const Run dense = solve(true);
 
-    for (const Run* run : {&flat, &flat_dense, &actual, &actual_dense}) {
-        REQUIRE(run->result.status == Status::Optimal);
-        CHECK(run->result.iterations == flat.result.iterations);
-        CHECK_THAT(run->result.objective, WithinULP(flat.result.objective, 0));
-        CHECK(run->basis == flat.basis);
-        // The cost check reads work units, but on this model it fires the
-        // same way under either charge.
-        CHECK(run->dse.cost == flat.dse.cost);
-        CHECK(run->dse.degenerate == flat.dse.degenerate);
-    }
-    CHECK(flat.dse.cost >= 1);
-    REQUIRE(actual.stats.sparse_assemblies > 0);
-    REQUIRE(actual_dense.stats.sparse_assemblies == 0);
+    REQUIRE(adaptive.result.status == Status::Optimal);
+    REQUIRE(dense.result.status == Status::Optimal);
+    CHECK(dense.result.iterations == adaptive.result.iterations);
+    CHECK_THAT(dense.result.objective, WithinULP(adaptive.result.objective, 0));
+    CHECK(dense.basis == adaptive.basis);
+    REQUIRE(adaptive.stats.sparse_assemblies > 0);
+    REQUIRE(dense.stats.sparse_assemblies == 0);
 
-    // The flat charge is kernel-blind; the actual one is below it, and lower
-    // still on the sparse kernel, which never visits the rows BTRAN missed.
-    CHECK(flat.result.work_units == flat_dense.result.work_units);
-    CHECK(actual_dense.result.work_units < flat.result.work_units);
-    CHECK(actual.result.work_units < actual_dense.result.work_units);
+    // The work units are kernel-blind; the counter is below their charge, and
+    // lower still on the sparse kernel, which never visits the rows BTRAN
+    // missed.
+    CHECK(adaptive.ticks == dense.ticks);
+    const std::uint64_t flat = static_cast<std::uint64_t>(dense.stats.dense_assemblies) *
+                               static_cast<std::uint64_t>(lp.matrix.numNonzeros());
+    CHECK(dense.row_price < flat);
+    CHECK(adaptive.row_price < dense.row_price);
 }
 
-// #379: an abandoned sparse walk is charged the rows it reached and the dense
-// scan that resumes after it. On the same pivots a fallback assembly is then
+// An abandoned sparse walk is charged the rows it reached and the dense scan
+// that resumes after it (#379). On the same pivots a fallback assembly is then
 // charged less than the dense scan's by only the rows below its break row that
 // BTRAN left at zero, at most m - 1. Every row of this LP has n >= m - 1
 // nonzeros, so a lost walk share (at least n + 2 a fallback: the break row and
 // its slack) exceeds the bound, and so does a lost resume share on any
 // fallback that breaks before the last row.
-TEST_CASE("DualSimplex: row_price_actual_work charges a fill-in fallback's walk and resume",
-          "[dual_simplex][row_price]") {
+TEST_CASE("DualSimplex: actual_work_counter charges a fill-in fallback's walk and resume",
+          "[dual_simplex][row_price][work]") {
+    using Stats = DualSimplexSolver::ActualWorkStats;
     const Index m = 40;
     const auto lp = buildDenseLP(m, m);
 
@@ -5321,22 +5279,22 @@ TEST_CASE("DualSimplex: row_price_actual_work charges a fill-in fallback's walk 
         LpResult result;
         std::vector<BasisStatus> basis;
         DualSimplexSolver::RowPriceStats stats;
-        DualSimplexSolver::DseFallbackStats dse;
-        uint64_t ticks = 0;
+        std::uint64_t row_price = 0;
     };
     auto solve = [&](bool force_dense) {
         DualSimplexSolver solver;
         solver.setVerbose(false);
         DualSimplexOptions opts;
-        opts.row_price_actual_work = true;
+        opts.actual_work_counter = true;
+        // The untracked row is charged a scan of its own.
+        opts.row_price_untracked = false;
         opts.force_dense_pivot_row = force_dense;
         solver.setOptions(opts);
         solver.load(lp);
         Run run{solver.solve(),
                 {},
                 solver.getRowPriceStats(),
-                solver.getDseFallbackStats(),
-                solver.workUnits().ticks()};
+                solver.getActualWorkStats().phase[Stats::RowPrice].loops};
         run.basis = solver.getBasis();
         return run;
     };
@@ -5347,18 +5305,15 @@ TEST_CASE("DualSimplex: row_price_actual_work charges a fill-in fallback's walk 
     REQUIRE(dense.result.status == Status::Optimal);
     REQUIRE(adaptive.stats.fill_in_fallbacks > 0);
     REQUIRE(adaptive.stats.sparse_assemblies == 0);
-    // The bound compares charges on the same pivot path. The charges differ
-    // and feed the DSE cost check, so check what the path shows, not only its
-    // length.
+    // The bound compares charges on the same pivot path.
     REQUIRE(adaptive.result.iterations == dense.result.iterations);
     REQUIRE(adaptive.basis == dense.basis);
-    REQUIRE(adaptive.dse.cost == dense.dse.cost);
-    REQUIRE(adaptive.dse.degenerate == dense.dse.degenerate);
     CHECK_THAT(adaptive.result.objective, WithinAbs(dense.result.objective, 1e-9));
 
-    REQUIRE(adaptive.ticks <= dense.ticks);
-    CHECK(dense.ticks - adaptive.ticks <=
-          static_cast<uint64_t>(adaptive.stats.fill_in_fallbacks) * static_cast<uint64_t>(m - 1));
+    REQUIRE(adaptive.row_price <= dense.row_price);
+    CHECK(dense.row_price - adaptive.row_price <=
+          static_cast<std::uint64_t>(adaptive.stats.fill_in_fallbacks) *
+              static_cast<std::uint64_t>(m - 1));
 }
 
 // #622: the second work counter is a report. Under the defaults and the
@@ -5507,9 +5462,8 @@ TEST_CASE("DualSimplex: actual_work_counter hands out every LU tick, per solve",
     CHECK(solver.getActualWorkStats().ticks() == 0);
 }
 
-TEST_CASE("DualSimplex: row_price_actual_work defaults to off", "[dual_simplex][options]") {
-    DualSimplexSolver solver;
-    CHECK(solver.getOptions().row_price_actual_work == false);
+TEST_CASE("DualSimplex: the DSE fallback counts start at zero", "[dual_simplex][options]") {
+    const DualSimplexSolver solver;
     const auto& dse = solver.getDseFallbackStats();
     CHECK(dse.cost == 0);
     CHECK(dse.degenerate == 0);
@@ -6489,146 +6443,6 @@ TEST_CASE("DualSimplex: a kept basis outlives another basis but no edit of the m
     const auto last = solver.solve();
     REQUIRE(last.status == Status::Optimal);
     CHECK_THAT(last.objective, WithinAbs(root.objective, 1e-6));
-}
-
-TEST_CASE("DualSimplex: keep_start_factors starts a solve from the factors in memory",
-          "[dual_simplex][kept_basis]") {
-    auto options = DualSimplexOptions::mip();
-    options.lu_forrest_tomlin = GENERATE(false, true);
-    // A pivot that reaches the limit factorizes at once, so no solve ends on it.
-    options.lu_update_limit = GENERATE(0, 2);
-    options.pricing = GENERATE(PricingStrategy::Auto, PricingStrategy::Devex);
-    CAPTURE(options.lu_forrest_tomlin, options.lu_update_limit, static_cast<int>(options.pricing));
-    const LpProblem lp = keptBasisPacking();
-    DualSimplexSolver plain;
-    plain.setVerbose(false);
-    plain.setOptions(options);
-    plain.load(lp);
-    DualSimplexSolver solver = plain;
-    options.keep_start_factors = true;
-    solver.setOptions(options);
-    REQUIRE(plain.solve().status == Status::Optimal);
-    REQUIRE(solver.solve().status == Status::Optimal);
-    CHECK(solver.getRefactorStats().start == 1);  // the first has none to keep
-    CHECK_FALSE(solver.basisStartStats().factors_in_memory);
-
-    const auto columns = basicColumns(solver, lp.num_cols);
-    REQUIRE(columns.size() > 10);
-    Int plain_refactors = 0;
-    Int refactors = 0;
-    for (const Index j : columns) {
-        for (const auto& [lower, upper] :
-             {std::pair{0.0, 0.0}, std::pair{1.0, 1.0}, std::pair{0.0, 1.0}}) {
-            CAPTURE(j, lower, upper);
-            plain.setColBounds(j, lower, upper);
-            const auto want = plain.solve();
-            CHECK(plain.getRefactorStats().start >= 1);
-            CHECK_FALSE(plain.basisStartStats().factors_in_memory);
-            plain_refactors += plain.getRefactorStats().total();
-
-            solver.setColBounds(j, lower, upper);
-            const auto got = solver.solve();
-            CHECK(solver.basisStartStats().factors_in_memory);
-            CHECK_FALSE(solver.basisStartStats().kept_factors);  // returnToBasis()'s alone
-            CHECK(solver.getRefactorStats().start == 0);
-            refactors += solver.getRefactorStats().total();
-
-            REQUIRE(got.status == want.status);
-            CHECK_THAT(got.objective, WithinAbs(want.objective, 1e-6));
-        }
-    }
-    CHECK(refactors < plain_refactors);
-}
-
-TEST_CASE("DualSimplex: keep_start_factors factorizes another basis or an edited matrix",
-          "[dual_simplex][kept_basis]") {
-    auto options = DualSimplexOptions::mip();
-    options.keep_start_factors = true;
-    options.lu_forrest_tomlin = GENERATE(false, true);
-    CAPTURE(options.lu_forrest_tomlin);
-    const LpProblem lp = keptBasisPacking();
-    DualSimplexSolver solver;
-    solver.setVerbose(false);
-    solver.setOptions(options);
-    solver.load(lp);
-    const auto root = solver.solve();
-    REQUIRE(root.status == Status::Optimal);
-    const auto solveAgain = [&](bool in_memory) {
-        CAPTURE(in_memory);
-        const auto res = solver.solve();
-        REQUIRE(res.status == Status::Optimal);
-        CHECK_THAT(res.objective, WithinAbs(root.objective, 1e-6));
-        CHECK(solver.basisStartStats().factors_in_memory == in_memory);
-        CHECK((solver.getRefactorStats().start == 0) == in_memory);
-    };
-    // Fresh factors, so that no trigger of the LU is near.
-    const auto basis = solver.getBasis();
-    std::vector<BasisStatus> slack(basis.size(), BasisStatus::AtLower);
-    std::fill(slack.begin() + lp.num_cols, slack.end(), BasisStatus::Basic);
-    const auto refresh = [&] {
-        solver.setBasis(slack);
-        solver.setBasis(basis);
-        solveAgain(false);
-    };
-    refresh();
-    solveAgain(true);
-    solver.setBasis(basis);
-    solveAgain(true);
-
-    // The same basic variables, a nonbasic column at its other bound.
-    auto flipped = basis;
-    const auto at_upper = std::find(flipped.begin(), flipped.end(), BasisStatus::AtUpper);
-    REQUIRE(at_upper != flipped.end());
-    REQUIRE(at_upper - flipped.begin() < lp.num_cols);
-    *at_upper = BasisStatus::AtLower;
-    solver.setBasis(flipped);
-    CHECK(solver.getBasis() == flipped);
-    solveAgain(true);
-
-    // A solve on the basis of other factors.
-    refresh();
-    solver.setBasis(slack);
-    solveAgain(false);
-
-    // The rows change and change back.
-    refresh();
-    const std::vector<Index> starts = {0};
-    const std::vector<Index> indices = {0, 1};
-    const std::vector<Real> values = {1.0, 1.0};
-    const std::vector<Real> lower = {-kInf};
-    const std::vector<Real> upper = {100.0};
-    solver.addRows(starts, indices, values, lower, upper);
-    solveAgain(false);
-    const std::vector<Index> added = {lp.num_rows};
-    solver.removeRows(added);
-    solveAgain(false);
-    refresh();
-    solver.addRows(starts, indices, values, lower, upper);
-    solver.removeRows(added);
-    solveAgain(false);
-
-    // So do the columns, by one that stays nonbasic: the dimension and the
-    // basic variables are then those of the factors throughout.
-    const auto addColumn = [&] {
-        solver.addCols(starts, indices, values, std::vector<Real>{1.0}, std::vector<Real>{0.0},
-                       std::vector<Real>{1.0});
-    };
-    const std::vector<Index> added_col = {lp.num_cols};
-    refresh();
-    addColumn();
-    solveAgain(false);
-    solver.removeCols(added_col);
-    solveAgain(false);
-    refresh();
-    addColumn();
-    solver.removeCols(added_col);
-    solveAgain(false);
-
-    // The option off again.
-    refresh();
-    options.keep_start_factors = false;
-    solver.setOptions(options);
-    solveAgain(false);
 }
 
 TEST_CASE("DualSimplex: solves share the basis matrix until the model's matrix changes",

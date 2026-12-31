@@ -347,8 +347,6 @@ struct CliOptions {
     // Forces the dense pivot-row assembly (DualSimplexOptions::force_dense_pivot_row),
     // so the hyper-sparse row price can be benchmarked against it (#178).
     bool dual_dense_row_price = false;
-    // Charges the row price its actual work (DualSimplexOptions::row_price_actual_work, #379).
-    bool dual_row_price_actual_work = false;
     // Times each phase of the second work counter (#622); implies the
     // counter, which --dual-path-stats turns on alone.
     bool dual_work_times = false;
@@ -363,7 +361,6 @@ struct CliOptions {
     std::optional<bool> dual_dse_exact_pivot_weight;
     std::optional<double> dual_final_dual_tol;
     std::optional<double> dual_final_primal_tol;
-    bool dual_chuzr_division_free = false;
     // --dual-option NAME=VALUE (#779): any DualSimplexOptions field by its
     // name, applied in order over every other dual flag, on an LP solve and
     // on the options a MIP's LPs start from (#811).

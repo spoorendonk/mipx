@@ -1624,8 +1624,8 @@ TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
 }
 
 TEST_CASE("CLI: the dual simplex flags are accepted and solve the LP", "[cli]") {
-    for (const char* flag : {"--dual-primal-devex", "--dual-no-primal-devex",
-                             "--dual-dense-row-price", "--dual-row-price-actual-work"}) {
+    for (const char* flag :
+         {"--dual-primal-devex", "--dual-no-primal-devex", "--dual-dense-row-price"}) {
         INFO(flag);
         const auto run =
             runSolver("'" + testDataDir() + "/lp_format.lp' --dual --quiet " + std::string(flag));
@@ -2064,24 +2064,6 @@ double workUnits(const CliRun& run) {
 
 }  // namespace
 
-TEST_CASE("CLI: --dual-row-price-actual-work reaches the dual simplex", "[cli]") {
-    // Start from the slack basis to exercise work accounting on the pivots.
-    const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
-    const auto flat = runSolver(base);
-    const auto actual = runSolver(base + "--dual-row-price-actual-work");
-
-    for (const auto* run : {&flat, &actual}) {
-        CHECK(run->exit_code == 0);
-        CHECK(run->mentions("Objective: 3.0407800000e+06"));
-        CHECK(run->mentions("DSE fallbacks: "));
-    }
-    // Every pivot of this model takes the hyper-sparse row price, which
-    // touches far less than the whole matrix, so the actual charge is lower.
-    CHECK(workUnits(flat) > 0.0);
-    CHECK(workUnits(actual) > 0.0);
-    CHECK(workUnits(actual) < workUnits(flat));
-}
-
 // That the LP options reach the root and the node LPs is in test_mip_solver.cpp.
 TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
     // max c x over 8 packing rows and 24 general integers in [0, 3]: without
@@ -2124,9 +2106,6 @@ TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
         double work = 0.0;
 
         bool operator==(const Summary&) const = default;
-        [[nodiscard]] bool samePath(const Summary& o) const {
-            return nodes == o.nodes && iterations == o.iterations;
-        }
     };
     const auto solve = [&](const std::string& flags) {
         INFO(flags);
@@ -2152,18 +2131,8 @@ TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
     // mip()'s too, not an LP's.
     CHECK(solve("--dual-option lu_forrest_tomlin=off") == plain);
 
-    // MipSolver sets the next two fields over its LP options, from settings
-    // of their own, and the option still goes last. Under pure DSE the charge
-    // cannot change the path through the cost fallback.
-    const std::string dse = "--dual-option pricing=dse ";
-    const auto flat = solve(dse);
-    const auto actual = solve(dse + "--dual-option row_price_actual_work=on");
-    CHECK(actual.samePath(flat));
-    CHECK(actual.work < flat.work);
-    CHECK(solve(dse + "--dual-row-price-actual-work") == actual);
-    CHECK(solve(dse + "--dual-row-price-actual-work --dual-option row_price_actual_work=off") ==
-          flat);
-
+    // MipSolver sets the next field over its LP options, from a setting of
+    // its own, and the option still goes last.
     const auto retained = solve("--dual-option retain_dse_weights=on");
     CHECK(retained != plain);
     CHECK(solve("--dual-retain-dse-weights") == retained);

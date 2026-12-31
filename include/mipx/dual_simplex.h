@@ -664,32 +664,11 @@ struct DualSimplexOptions {
     TriangularCrash triangular_crash = TriangularCrash::Off;
     Real triangular_crash_min_pivot = 1e-3;
 
-    // SIP-style parallel scan for the most dual infeasible column in the primal
-    // clean-up, guarded and off by default.
-    bool enable_sip_parallel_dual_scan = false;
-    Int sip_parallel_min_nonbasic = 4096;
-    Int sip_parallel_grain = 512;
-    Int sip_parallel_min_threads = 2;
-    bool sip_parallel_disable_on_stall = true;
-    Int sip_parallel_stall_pivots = 32;
-
-    // SIP-style parallel leaving-row scan (CHUZR), guarded and off by default.
-    bool enable_sip_parallel_chuzr = false;
-    Int sip_parallel_min_rows = 2048;
-    Int sip_parallel_row_grain = 256;
-
     // Hyper-sparse pivot-row ("row price") assembly (#131).
     // Forces the dense assembly kernel unconditionally, bypassing both the
     // BTRAN-density gate and the EMA history. Provided so the sparse and dense
     // kernels can be compared directly; the adaptive path is the default.
     bool force_dense_pivot_row = false;
-    // Charge each pivot-row assembly the work it does (one unit per row
-    // scanned, plus the nonzeros and slack entry of each row with a nonzero
-    // BTRAN entry) instead of the whole matrix's nonzero count (#379, decided
-    // in #378).
-    // Off by default: work units pace the DSE fallback and the MIP's
-    // heuristics, so the default waits on an LP and MIP benchmark.
-    bool row_price_actual_work = false;
     // Fill ActualWorkStats (#622): a second work counter, by phase, that
     // charges the loops for the entries they visit. Off by default; a work
     // limit (setWorkLimit, #651) opens it too. It is a report: workUnits(),
@@ -705,9 +684,7 @@ struct DualSimplexOptions {
     // columns' entries at each basis change. The nonbasic alpha_j and the
     // order of the row's support among them are those of the full scan; the
     // support's size, which the sparse candidate scan and the row price's
-    // own kernel switch read, is not, so the path can differ; so can the work
-    // units under row_price_actual_work, which skip the basic structural
-    // entries too.
+    // own kernel switch read, is not, so the path can differ.
     // On by default (#609).
     bool row_price_nonbasic_only = true;
     // Where the last rows were dense (kRowPriceUntrackedMinDensity), add the
@@ -738,13 +715,6 @@ struct DualSimplexOptions {
     // retain_dse_weights and DseFallbackRule::HiGHS (#666); mip() has it
     // off.
     bool dse_exact_pivot_weight = true;
-
-    // CHUZR compares a row's merit against the best score times the row's
-    // weight (merit > best * w) and divides only on a new best, as HiGHS's
-    // chooseNormal, instead of dividing every row's merit by its weight. The
-    // two compares round differently, so a near-tie can pick another row.
-    // Off by default; #562 has the A/B.
-    bool chuzr_division_free = false;
 
     // removeRows keeps the basis by first pivoting each deleted row's
     // nonbasic logical into it (#519). Without this, the basis is kept only
@@ -799,17 +769,6 @@ struct DualSimplexOptions {
     // starts took 82% of the tree's LP iterations on lotsize. Off for an LP,
     // where it was not measured.
     bool warm_repair_refuted = false;
-
-    // Start a solve() from the factors in memory, their updates included,
-    // when they are of its basis over the same rows and columns, instead of
-    // factorizing it anew (#935): after bound changes alone, or a setBasis
-    // with the same basic variables. Only a call's first pass does; a later
-    // one can follow a verdict the factors spoiled. It factorizes as before
-    // where an LU trigger asks for it. Off, in mip() too: over 8 copies of 8
-    // of #869's instances (one thread, 60 s) the search did 1.05 times the LP
-    // iterations a second, but its time was level (0.998, geomean) and
-    // roll3000 ended with a wider gap on 7 of its 8 copies.
-    bool keep_start_factors = false;
 
     /// enable_bfrt and enable_adaptive_bfrt, the unset ones as `pricing` has
     /// them.
@@ -1257,8 +1216,7 @@ public:
     /// Basis starts and recoveries across all passes of the most recent solve().
     struct BasisStartStats {
         bool cold_start = false;
-        bool kept_factors = false;       // started from returnToBasis()'s factors
-        bool factors_in_memory = false;  // from the last ones (keep_start_factors)
+        bool kept_factors = false;  // started from returnToBasis()'s factors
         bool singular_recovery = false;
         // The triangular crash (#614), summed over its runs but for the
         // dual infeasible columns, which are the last run's: structurals only,
@@ -1760,17 +1718,8 @@ private:
     // Whatever installs another basis or edits the model clears it.
     bool kept_start_ = false;
     bool kept_start_weights_ = false;
-    // Set by solve() under keep_start_factors, for its first pass alone.
-    bool may_keep_factors_ = false;
     // structure_serial_ when the LU was last factorized.
     std::uint64_t factors_structure_serial_ = 0;
-    // Whether the LU is of basis_ in its order, over the model as it is, and
-    // no trigger asks to factorize it anew.
-    [[nodiscard]] bool factorsFitModel() const {
-        return has_basis_ && factors_available_ && augmented_current_ &&
-               lu_.dimension() == num_rows_ && factors_structure_serial_ == structure_serial_ &&
-               lu_.refactorReason() == SparseLU::RefactorReason::None;
-    }
     // Factorizes basis_ unless the factors at hand are its own, for an edit
     // call; `source_current` says that augmented_ is [A | -I] of the model.
     // False on a singular basis or a passed deadline.

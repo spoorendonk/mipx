@@ -488,7 +488,7 @@ Refinement of the root LP's solution (MIP):
   --exact-repair-passes N                 Repair passes per round (default 2)
   --exact-rational-scale S                That denominator (default 1000000)
 
-Dual simplex (LPs; on a MIP only --dual-option, --dual-retain-dse-weights, --dual-row-price-actual-work and --dual-devex-stall-switch):
+Dual simplex (LPs; on a MIP only --dual-option, --dual-retain-dse-weights and --dual-devex-stall-switch):
   --dual-option NAME=VALUE                Set a DualSimplexOptions field by its name, after every
                                           other --dual option. Repeatable
   --dual-pricing auto|dse|devex           Row pricing: auto is dual steepest edge with a fallback to
@@ -505,8 +505,6 @@ Dual simplex (LPs; on a MIP only --dual-option, --dual-retain-dse-weights, --dua
   --dual-highs-devex-update               HiGHS's update of the Devex weights (default off)
   --dual-highs-devex-framework            Reset the Devex framework when a weight is far off, as
                                           HiGHS, not every 200 pivots (default off)
-  --dual-chuzr-division-free              Compare candidate rows without dividing by their weights
-                                          (default off)
   --dual-scaling auto|equilibration|geomean|ruiz|pow2
                                           Scaling of the LP (default ruiz)
   --dual-[no-]box-phase1                  On a cold start that is dual infeasible, first solve the
@@ -545,8 +543,6 @@ Dual simplex (LPs; on a MIP only --dual-option, --dual-retain-dse-weights, --dua
   --dual-dense-row-price                  Compute every pivot row by a dense scan (default off)
   --dual-[no-]row-price-nonbasic          Compute the pivot row over the nonbasic columns only
                                           (default on)
-  --dual-row-price-actual-work            Count a pivot row as the work it took, not as the whole
-                                          matrix (default off)
   --dual-final-dual-tol T                 Hold reduced costs to T at the final clean-up, below 1e-7.
                                           0 turns it off (default 1e-09)
   --dual-final-primal-tol T               Hold rows and bounds to T at the final clean-up, below

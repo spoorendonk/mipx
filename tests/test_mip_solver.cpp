@@ -2301,72 +2301,10 @@ TEST_CASE("MipSolver: work units are positive", "[mip][work_units]") {
     CHECK(result.work_units > 0.0);
 }
 
-TEST_CASE("MipSolver: actual row-price work is opt-in for root and node LPs",
-          "[mip][work_units][row_price]") {
-    // min x + 2y subject to x + y >= 4.5, with nonnegative integers.
-    // The slack basis is dual feasible, and branching at x = 4.5 makes
-    // the down child's warm start primal infeasible again.
-    auto problem = buildBranchingMip();
-    problem.obj = {1.0, 2.0};
-    problem.row_lower = {4.5};
-    problem.row_upper = {kInf};
-
-    const auto [threads, mode] =
-        GENERATE(table<Int, ParallelMode>({{1, ParallelMode::Deterministic},
-                                           {2, ParallelMode::Deterministic},
-                                           {2, ParallelMode::Opportunistic}}));
-    CAPTURE(threads, static_cast<int>(mode));
-    auto solve = [&](Int node_limit, std::optional<bool> actual_work) {
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setPresolve(false);
-        solver.setCutsEnabled(false);
-        solver.setSymmetryEnabled(false);
-        solver.setTreePresolveEnabled(false);
-        solver.setObjectivePropagationEnabled(false);
-        solver.setObjectiveIntegralityEnabled(false);
-        solver.setNumThreads(threads);
-        solver.setParallelMode(mode);
-        solver.setNodeLimit(node_limit);
-        if (actual_work.has_value()) {
-            solver.setDualRowPriceActualWork(*actual_work);
-        }
-        solver.load(problem);
-        return solver.solve();
-    };
-
-    const auto root_default = solve(1, std::nullopt);
-    const auto root_flat = solve(1, false);
-    const auto root_actual = solve(1, true);
-    REQUIRE(root_flat.status == Status::NodeLimit);
-    CHECK(root_flat.nodes == 1);
-    CHECK(root_default.work_units == root_flat.work_units);
-    CHECK(root_actual.status == root_flat.status);
-    CHECK(root_actual.lp_iterations == root_flat.lp_iterations);
-    CHECK(root_actual.work_units > root_flat.work_units);
-
-    const auto tree_default = solve(10, std::nullopt);
-    const auto tree_flat = solve(10, false);
-    const auto tree_actual = solve(10, true);
-    REQUIRE(tree_flat.status == Status::Optimal);
-    REQUIRE(tree_flat.nodes > root_flat.nodes);
-    REQUIRE(tree_flat.lp_iterations > root_flat.lp_iterations);
-    CHECK(tree_flat.objective == 5.0);
-    CHECK(tree_default.work_units == tree_flat.work_units);
-    CHECK(tree_actual.status == tree_flat.status);
-    CHECK(tree_actual.objective == tree_flat.objective);
-    CHECK(tree_actual.lp_iterations == tree_flat.lp_iterations);
-    CHECK(tree_actual.nodes == tree_flat.nodes);
-    // For one row the actual charge includes the row visit and slack
-    // entry that the flat charge omits. Subtract the root contribution.
-    CHECK(tree_actual.work_units - root_actual.work_units >
-          tree_flat.work_units - root_flat.work_units);
-}
-
-TEST_CASE("MipSolver: setLpOptions reaches the root and node LPs", "[mip][work_units][row_price]") {
+TEST_CASE("MipSolver: setLpOptions reaches the root and node LPs", "[mip][work_units]") {
     // kBlocks copies of min x + 2y subject to x + y >= b, b = 4.5 in the first
     // and 4 in the others: one pivot per block at the root, and only the
-    // first block branches. Every pivot's BTRAN row has one nonzero.
+    // first block branches.
     constexpr Index kBlocks = 30;
     LpProblem problem;
     problem.name = "blocks";
@@ -2392,10 +2330,16 @@ TEST_CASE("MipSolver: setLpOptions reaches the root and node LPs", "[mip][work_u
     // iterations of opportunistic ones.
     const Int threads = GENERATE(1, 2);
     CAPTURE(threads);
-    // The dense row price takes the sparse one's path and, charged its actual
-    // work, visits every row instead of one. Pure DSE has no cost fallback
-    // for the charge to trigger.
-    const auto solve = [&](Int node_limit, bool dense) {
+    // An update limit of 1 factorizes the basis after every pivot. That takes
+    // the same path, as every number here is exact and pure DSE has no cost
+    // fallback for the work to trigger.
+    const auto lpOptions = [](bool refactor) {
+        auto options = MipSolver{}.getLpOptions();
+        options.pricing = PricingStrategy::SteepestEdge;
+        options.lu_update_limit = refactor ? 1 : 0;
+        return options;
+    };
+    const auto solve = [&](Int node_limit, bool refactor) {
         MipSolver solver;
         solver.setVerbose(false);
         solver.setPresolve(false);
@@ -2407,35 +2351,43 @@ TEST_CASE("MipSolver: setLpOptions reaches the root and node LPs", "[mip][work_u
         solver.setNumThreads(threads);
         solver.setParallelMode(ParallelMode::Deterministic);
         solver.setNodeLimit(node_limit);
-        auto options = solver.getLpOptions();
-        options.pricing = PricingStrategy::SteepestEdge;
-        options.force_dense_pivot_row = dense;
-        solver.setLpOptions(options);
-        solver.setDualRowPriceActualWork(true);
+        solver.setLpOptions(lpOptions(refactor));
         solver.load(problem);
         return solver.solve();
     };
-    const auto root_sparse = solve(1, false);
-    const auto root_dense = solve(1, true);
-    const auto tree_sparse = solve(10, false);
-    const auto tree_dense = solve(10, true);
-    REQUIRE(root_sparse.status == Status::NodeLimit);
-    REQUIRE(root_sparse.lp_iterations >= kBlocks);
-    REQUIRE(tree_sparse.status == Status::Optimal);
-    REQUIRE(tree_sparse.lp_iterations > root_sparse.lp_iterations);
-    CHECK(root_dense.lp_iterations == root_sparse.lp_iterations);
-    CHECK(tree_dense.lp_iterations == tree_sparse.lp_iterations);
-    CHECK(tree_dense.nodes == tree_sparse.nodes);
+    const auto root_plain = solve(1, false);
+    const auto root_refactor = solve(1, true);
+    const auto tree_plain = solve(10, false);
+    const auto tree_refactor = solve(10, true);
+    REQUIRE(root_plain.status == Status::NodeLimit);
+    REQUIRE(root_plain.lp_iterations >= kBlocks);
+    REQUIRE(tree_plain.status == Status::Optimal);
+    REQUIRE(tree_plain.lp_iterations > root_plain.lp_iterations);
+    CHECK(root_refactor.lp_iterations == root_plain.lp_iterations);
+    CHECK(tree_refactor.lp_iterations == tree_plain.lp_iterations);
+    CHECK(tree_refactor.nodes == tree_plain.nodes);
 
-    // At least the other kBlocks - 1 rows more on every LP iteration, so no
-    // LP, at the root or in the tree, went without the option.
-    const double per_iteration = (kBlocks - 1) * 1e-6;
-    const double root_extra = root_dense.work_units - root_sparse.work_units;
-    const double tree_extra = tree_dense.work_units - tree_sparse.work_units;
-    CAPTURE(root_sparse.lp_iterations, tree_sparse.lp_iterations, root_extra, tree_extra);
-    CHECK(root_extra > (root_sparse.lp_iterations - 0.5) * per_iteration);
+    // What the factorizations add to an iteration, from the LP on its own. The
+    // MIP's LPs add as much, so none, at the root or in the tree, went without
+    // the option: one of the tree's iterations alone would miss its bound.
+    const auto solveLp = [&](bool refactor) {
+        DualSimplexSolver lp;
+        lp.setVerbose(false);
+        lp.setOptions(lpOptions(refactor));
+        lp.load(problem);
+        const auto result = lp.solve();
+        REQUIRE(result.status == Status::Optimal);
+        REQUIRE(result.iterations == kBlocks);
+        return result.work_units;
+    };
+    const double per_iteration = (solveLp(true) - solveLp(false)) / kBlocks;
+    REQUIRE(per_iteration > 0.0);
+    const double root_extra = root_refactor.work_units - root_plain.work_units;
+    const double tree_extra = tree_refactor.work_units - tree_plain.work_units;
+    CAPTURE(per_iteration, root_extra, tree_extra);
+    CHECK(root_extra > root_plain.lp_iterations * per_iteration);
     CHECK(tree_extra - root_extra >
-          (tree_sparse.lp_iterations - root_sparse.lp_iterations - 0.5) * per_iteration);
+          (tree_plain.lp_iterations - root_plain.lp_iterations) * per_iteration);
 }
 
 TEST_CASE("MipSolver: exact refinement default remains off and non-regressive",

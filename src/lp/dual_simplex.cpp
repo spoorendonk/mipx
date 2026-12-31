@@ -65,14 +65,6 @@
 #include <utility>
 #include <vector>
 
-#ifdef MIPX_HAS_TBB
-#include <tbb/blocked_range.h>
-#include <tbb/enumerable_thread_specific.h>
-#include <tbb/parallel_for.h>
-#include <tbb/parallel_sort.h>
-#include <tbb/task_arena.h>
-#endif
-
 namespace mipx {
 
 namespace {
@@ -1621,7 +1613,6 @@ LpResult DualSimplexSolver::solve() {
     } stall_switch_scope{*this};
     repair_overshot_ = false;
     box_phase1_ran_ = false;
-    may_keep_factors_ = options_.keep_start_factors;
     LpResult res = solveWithColdFallback(deadline);
     // Overshooting a primal repair row (#539) trusts the dual phase to find
     // an entry that repairs it, which the row check before the pivot only
@@ -3109,12 +3100,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     }
     iterations_ = 0;
     // returnToBasis()'s factors (#890) are those of [A | -I] as it is.
-    const bool returned_start = std::exchange(kept_start_, false) && has_basis_ &&
-                                factors_available_ && lu_.dimension() == num_rows_;
-    // The last solve's factors are too, if nothing changed the basis (#935).
-    const bool in_memory_start =
-        std::exchange(may_keep_factors_, false) && !returned_start && factorsFitModel();
-    const bool kept_start = returned_start || in_memory_start;
+    const bool kept_start = std::exchange(kept_start_, false) && has_basis_ && factors_available_ &&
+                            lu_.dimension() == num_rows_;
     // Rebuild augmented matrix as [A | -I] for correct basis representation.
     if (kept_start ? deadline.passed() : !buildBasisMatrixSource(deadline)) {
         if (!has_basis_) {
@@ -3705,8 +3692,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
     // Barrier crossover can request lower fill for its warm start. Later
     // simplex refactorizations use the usual pivot search.
-    basis_start_stats_.kept_factors |= returned_start;
-    basis_start_stats_.factors_in_memory |= in_memory_start;
+    basis_start_stats_.kept_factors |= kept_start;
     const bool start_factored = kept_start || factorBasis(&RefactorStats::start);
     if (kept_start) {
         putBacktrackingBasis();
@@ -3732,9 +3718,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                            options_.pricing == PricingStrategy::Auto) &&
                           !dse_fell_back_;
     // The kept weights (#890) start this pass if its pricing is their kind.
-    const bool kept_weights = returned_start && kept_start_weights_ && !dse_exact_init_pending_ &&
-                              dse_active_ == want_dse;
-    if (returned_start && !kept_weights) {
+    const bool kept_weights =
+        kept_start && kept_start_weights_ && !dse_exact_init_pending_ && dse_active_ == want_dse;
+    if (kept_start && !kept_weights) {
         std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         dse_row_exact_.clear();
         devex_reset_count_ = 0;
@@ -4919,7 +4905,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             pivot_row_alpha.clear();
         }
         pivot_row_structurals = 0;
-        // The work this assembly does, charged under row_price_actual_work:
+        // The work this assembly does, for the second counter (#622):
         // one unit per row visited (an abandoned sparse walk's rows and the
         // dense scan that resumes after it both count), plus each accumulated
         // row's nonzeros and its slack entry.
@@ -5024,10 +5010,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         }
 
-        // Alpha computation. By default every assembly is charged the whole
-        // matrix, whichever kernel ran (#378 keeps that until benchmarked).
-        work_.count(options_.row_price_actual_work ? assembly_work
-                                                   : static_cast<uint64_t>(matrix_.numNonzeros()));
+        // Alpha computation. Every assembly is charged the whole matrix,
+        // whichever kernel ran: work units pace the search (#378).
+        work_.count(static_cast<uint64_t>(matrix_.numNonzeros()));
         // The second counter always takes the assembly's own work.
         chargeWork(ActualWorkStats::RowPrice, assembly_work);
         lapWork(ActualWorkStats::RowPrice);
@@ -5320,13 +5305,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         std::printf("%-7s  %9s  %20s  %11s  %9s\n", "Method", "Iteration", "Objective",
                     "Primal.NInf", "Time");
     }
-
-#ifdef MIPX_HAS_TBB
-    auto sipThreadGatePass = [&]() -> bool {
-        Int need = std::max<Int>(1, options_.sip_parallel_min_threads);
-        return static_cast<Int>(tbb::this_task_arena::max_concurrency()) >= need;
-    };
-#endif
 
     // The objective cutoff (#889), in internal units: minimizing, no offset.
     // The proof costs a BTRAN and a pass over the matrix, so it waits for an
@@ -5662,14 +5640,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         pinf_count, solve_elapsed);
         }
 
-#ifdef MIPX_HAS_TBB
-        bool sip_numerical_gate = true;
-        if (options_.sip_parallel_disable_on_stall && options_.sip_parallel_stall_pivots > 0 &&
-            degenerate_pivot_streak >= options_.sip_parallel_stall_pivots) {
-            sip_numerical_gate = false;
-        }
-#endif
-
         bool use_dual_perturbation =
             options_.enable_dual_perturbation && options_.dual_perturbation_stall_pivots > 0 &&
             degenerate_pivot_streak >= options_.dual_perturbation_stall_pivots;
@@ -5981,10 +5951,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             short_live = false;
         }
 
-        // Scan only the maintained infeasible set instead of all rows. By
-        // default the score is scoreRow's: m / w, the same double as
-        // viol * viol / w, and a row within tolerance (m == 0) scores 0 and is
-        // never taken. chuzr_division_free compares instead (below).
+        // Scan only the maintained infeasible set instead of all rows. The
+        // score is scoreRow's: m / w, the same double as viol * viol / w, and
+        // a row within tolerance (m == 0) scores 0 and is never taken.
         // The count is the whole set's even when the short list settles the
         // scan: work units pace the search and stay those of the full scan.
         work_.count(static_cast<uint64_t>(infeasible_rows.size()));  // pricing scan
@@ -5998,8 +5967,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // list stays complete; once no score in it reaches the cutoff, the
         // next full scan builds another. Unlike HiGHS's, the row chosen is
         // always the full scan's, ties included.
-        const bool short_usable =
-            !full_scans_ && !options_.chuzr_division_free && leaving_primal_tol >= kPrimalTol;
+        const bool short_usable = !full_scans_ && leaving_primal_tol >= kPrimalTol;
         if (!short_usable) {
             short_live = false;
         }
@@ -6072,32 +6040,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     }
                     const Real score = scoreRow(i);
                     if (score > max_score) {
-                        max_score = score;
-                        leaving_row = i;
-                    }
-                }
-            } else if (options_.chuzr_division_free) {
-                // m > best * w, dividing only on a new best (#562), as
-                // HiGHS's chooseNormal. A row whose score underflows to 0 is
-                // taken only under the floor and only while no row has
-                // scored; the dividing scan, whose floored score is DBL_MIN,
-                // would also let it replace a denormal best. Under the floor
-                // the weights are finite (a
-                // non-finite retained weight resets them all): with w = inf,
-                // 0 * w is NaN and the row could never be taken.
-                for (const Index i : infeasible_rows) {
-                    const Real m = merit[i];
-                    assert(m == freshMerit(i));
-                    const Real w = weight[i];
-                    assert(!underflow_floor || std::isfinite(w));
-                    if (m > max_score * w) {
-                        Real score = m / w;
-                        if (score == 0.0) {
-                            if (!underflow_floor) {
-                                continue;
-                            }
-                            score = std::numeric_limits<Real>::min();
-                        }
                         max_score = score;
                         leaving_row = i;
                     }
@@ -6254,97 +6196,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             Real worst_rc = 0.0;
             // Charge: the primal entering scan reads every nonbasic.
             chargeWork(ActualWorkStats::Pricing, nonbasic_.size());
-#ifdef MIPX_HAS_TBB
-            Index nnb = static_cast<Index>(nonbasic_.size());
-#endif
-
-#ifdef MIPX_HAS_TBB
-            if (options_.enable_sip_parallel_dual_scan &&
-                nnb >= options_.sip_parallel_min_nonbasic && options_.sip_parallel_grain > 0 &&
-                sipThreadGatePass() && sip_numerical_gate) {
-                struct DualScanBest {
-                    Index var = -1;
-                    Index pos = -1;
-                    Real rc = 0.0;
-                    Real score = 0.0;
-                };
-                auto better = [](const DualScanBest& a, const DualScanBest& b) {
-                    if (a.var < 0) {
-                        return false;
-                    }
-                    if (b.var < 0) {
-                        return true;
-                    }
-                    if (a.score > b.score) {
-                        return true;
-                    }
-                    if (a.score < b.score) {
-                        return false;
-                    }
-                    return a.pos < b.pos;  // deterministic tie-break
-                };
-
-                tbb::enumerable_thread_specific<DualScanBest> locals;
-                const Index grain = std::max<Index>(1, options_.sip_parallel_grain);
-                tbb::parallel_for(tbb::blocked_range<Index>(0, nnb, grain),
-                                  [&](const tbb::blocked_range<Index>& range) {
-                                      DualScanBest local;
-                                      for (Index pos = range.begin(); pos < range.end(); ++pos) {
-                                          Index k = nonbasic_[pos];
-                                          Real rc = reducedCostForPricing(k);
-                                          BasisStatus st = var_status_[k];
-                                          bool dual_inf =
-                                              (st == BasisStatus::AtLower && rc < -td) ||
-                                              (st == BasisStatus::AtUpper && rc > td) ||
-                                              (st == BasisStatus::Free && std::abs(rc) > td) ||
-                                              reachEnters(k, rc);
-                                          if (!dual_inf || guardPriced(k)) {
-                                              continue;
-                                          }
-                                          const Real score = primalEnteringScore(k, rc);
-                                          DualScanBest cand{k, pos, rc, score};
-                                          if (better(cand, local)) {
-                                              local = cand;
-                                          }
-                                      }
-                                      if (local.var >= 0) {
-                                          auto& slot = locals.local();
-                                          if (better(local, slot)) {
-                                              slot = local;
-                                          }
-                                      }
-                                  });
-
-                DualScanBest best;
-                for (const auto& local : locals) {
-                    if (better(local, best)) {
-                        best = local;
-                    }
+            Real best_entering_score = -1.0;
+            for (Index k : nonbasic_) {
+                Real rc = reducedCostForPricing(k);
+                BasisStatus st = var_status_[k];
+                bool dual_inf = (st == BasisStatus::AtLower && rc < -td) ||
+                                (st == BasisStatus::AtUpper && rc > td) ||
+                                (st == BasisStatus::Free && std::abs(rc) > td) ||
+                                reachEnters(k, rc);
+                if (!dual_inf || guardPriced(k)) {
+                    continue;
                 }
-                if (best.var >= 0) {
-                    entering_p = best.var;
-                    worst_rc = best.rc;
-                }
-            } else
-#endif
-            {
-                Real best_entering_score = -1.0;
-                for (Index k : nonbasic_) {
-                    Real rc = reducedCostForPricing(k);
-                    BasisStatus st = var_status_[k];
-                    bool dual_inf = (st == BasisStatus::AtLower && rc < -td) ||
-                                    (st == BasisStatus::AtUpper && rc > td) ||
-                                    (st == BasisStatus::Free && std::abs(rc) > td) ||
-                                    reachEnters(k, rc);
-                    if (!dual_inf || guardPriced(k)) {
-                        continue;
-                    }
-                    const Real score = primalEnteringScore(k, rc);
-                    if (score > best_entering_score) {
-                        best_entering_score = score;
-                        worst_rc = rc;
-                        entering_p = k;
-                    }
+                const Real score = primalEnteringScore(k, rc);
+                if (score > best_entering_score) {
+                    best_entering_score = score;
+                    worst_rc = rc;
+                    entering_p = k;
                 }
             }
 
@@ -9049,8 +8916,7 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
         return;
     }
 
-    // From here the next solve factorizes, also on the fast path, unless
-    // keep_start_factors finds its factors in memory.
+    // From here the next solve factorizes, also on the fast path.
     kept_start_ = false;
 
     // Fast path: identical basis status vector already installed.
@@ -9059,15 +8925,9 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
         return;
     }
 
-    // The same basic variables: the factors stay good for basis_ in its
-    // order, which the LU's positions follow.
-    const bool keep_factors =
-        options_.keep_start_factors && factorsFitModel() &&
-        std::ranges::all_of(basis_, [&](Index k) { return basis[k] == BasisStatus::Basic; });
-
     // Ensure solution vectors are allocated.
     optimal_basis_current_ = false;
-    factors_available_ = keep_factors;
+    factors_available_ = false;
     var_status_.resize(n);
     primal_.resize(n, 0.0);
     dual_.resize(num_rows_, 0.0);
@@ -9082,18 +8942,13 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
     dse_total_work_ = 0.0;
     dse_window_pivots_ = 0;
 
-    if (!keep_factors) {
-        basis_.clear();
-        basis_pos_.assign(n, -1);
-    }
+    basis_.clear();
+    basis_pos_.assign(n, -1);
     nonbasic_.clear();
     nonbasic_pos_.assign(n, -1);
 
     for (Index k = 0; k < n; ++k) {
         if (basis[k] == BasisStatus::Basic) {
-            if (keep_factors) {
-                continue;  // in place already
-            }
             var_status_[k] = BasisStatus::Basic;
             basis_pos_[k] = static_cast<Index>(basis_.size());
             basis_.push_back(k);
