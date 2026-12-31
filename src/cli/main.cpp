@@ -605,6 +605,10 @@ int Cli::run(int argc, char* argv[]) {
                 std::fprintf(stderr, "Invalid serial node policy: %s\n", serial_node_policy_name);
                 return 2;
             }
+        } else if (arg == "--implied-integer-cuts") {
+            implied_integer_cuts = true;
+        } else if (arg == "--no-implied-integer-cuts") {
+            implied_integer_cuts = false;
         } else if (arg == "--cut-strengthening") {
             cut_strengthening = true;
         } else if (arg == "--no-cut-strengthening") {
@@ -1743,6 +1747,7 @@ int Cli::run(int argc, char* argv[]) {
             solver.setSerialNodePolicyOverride(serial_node_policy);
             solver.setCompactNodeQueue(compact_node_queue);
             solver.setCutStrengthening(cut_strengthening);
+            solver.setImpliedIntegerCuts(implied_integer_cuts);
             solver.setRootCutRecheck(root_cut_recheck);
             solver.setRootCutOrthogonalSelection(root_cut_orthogonal_selection);
             solver.setRootCutRetryBackoff(root_cut_retry_backoff);

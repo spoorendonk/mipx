@@ -1720,6 +1720,11 @@ public:
     /// incumbent, as they do for everything else that reads problem_.
     void setCutStrengthening(bool enabled) { cut_strengthening_ = enabled; }
     [[nodiscard]] bool getCutStrengthening() const { return cut_strengthening_; }
+    /// Treat continuous columns that an equation over integer columns makes
+    /// whole as integer in the cuts, at the root and in the tree. They
+    /// stay continuous in the rest of the search. Sub-MIPs leave it off.
+    void setImpliedIntegerCuts(bool enabled) { implied_integer_cuts_ = enabled; }
+    [[nodiscard]] bool getImpliedIntegerCuts() const { return implied_integer_cuts_; }
     void setTreePresolveControls(Int max_depth, Int min_frac, Int depth_frequency) {
         tree_presolve_max_depth_ = std::max<Int>(1, max_depth);
         tree_presolve_min_frac_ = std::max<Int>(1, min_frac);
@@ -3001,6 +3006,10 @@ private:
     bool concurrent_root_heuristics_ = false;
     // Off until a benchmark decides: on, it changes the default search.
     bool cut_strengthening_ = false;
+    bool implied_integer_cuts_ = false;
+    /// The columns setImpliedIntegerCuts() is about, found before the root's
+    /// cuts; only read after that, so the tree's threads share it.
+    std::vector<Index> implied_integers_;
     MipLpStats lp_stats_{};
     MipCutStats cut_stats_{};
     CutSeparationStats root_cut_family_stats_{};

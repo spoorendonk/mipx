@@ -34,6 +34,7 @@
 #include "conflict_ray.h"
 #include "conflict_watches.h"
 #include "dropped_nodes_line.h"
+#include "implied_integers.h"
 #include "lurking_bounds.h"
 #include "mipx/barrier.h"
 #include "mipx/bound_conflict.h"
@@ -5080,6 +5081,7 @@ bool MipSolver::processNodeRound(
             // problem_ carries the global bounds, so strengthened cuts stay
             // eligible for promotion.
             tree_separators.setStrengthenCuts(cut_strengthening_);
+            tree_separators.setImpliedIntegers(implied_integers_);
             if (vb_store_.numVUBs() > 0 || vb_store_.numVLBs() > 0) {
                 tree_separators.setVariableBoundStore(&vb_store_);
             }
@@ -11025,11 +11027,21 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (reconvergenceCutsActive()) {
         reconvergence_model = problem_;
     }
+    // Here for the same reason: a fixing that depends on the incumbent makes no
+    // column integer in every solution.
+    implied_integers_.clear();
+    if (implied_integer_cuts_ && cuts_enabled_) {
+        implied_integers_ = ImpliedIntegers::byEquations(problem_);
+        if (verbose_) {
+            log_.log("Implied integers in cuts: %d continuous columns\n",
+                     static_cast<Int>(implied_integers_.size()));
+        }
+    }
     std::optional<NodeCutSeparator> node_cuts;
     if (nodeCutsActive() && problem_.hasIntegers()) {
-        node_cuts.emplace(problem_, vb_store_, row_variable_bounds_, cut_family_config_,
-                          node_tableau_cuts_enabled_, cut_strengthening_,
-                          Deadline::after(timeLeft()));
+        node_cuts.emplace(withIntegerColumns(problem_, implied_integers_), vb_store_,
+                          row_variable_bounds_, cut_family_config_, node_tableau_cuts_enabled_,
+                          cut_strengthening_, Deadline::after(timeLeft()));
         total_work += node_cuts->setupWork();
     }
     LpProblem root_certificate_problem;
@@ -12188,6 +12200,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     }
     SeparatorManager separators;
     separators.setStrengthenCuts(cut_strengthening_);
+    separators.setImpliedIntegers(implied_integers_);
     separators.setImpliedBoundDomainFeedback(root_cut_inference_enabled_);
     // One separator call can outlast a short limit (rail507's cmir takes
     // seconds), so separation stops at the deadline too (#336).
@@ -12203,8 +12216,13 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         if (vb_store_.numVUBs() == 0 && vb_store_.numVLBs() == 0) {
             root_bounds.init(problem_.num_cols);
         }
-        row_bound_work =
-            static_cast<double>(root_bounds.addFromRows(problem_, separation_deadline)) * 1e-6;
+        // Read with the types the separators see, as NodeCutSeparator does.
+        const std::uint64_t ticks =
+            implied_integers_.empty()
+                ? root_bounds.addFromRows(problem_, separation_deadline)
+                : root_bounds.addFromRows(withIntegerColumns(problem_, implied_integers_),
+                                          separation_deadline);
+        row_bound_work = static_cast<double>(ticks) * 1e-6;
         total_work += row_bound_work;
         bounds = &root_bounds;
         if (verbose_) {

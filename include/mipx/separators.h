@@ -149,6 +149,9 @@ public:
     /// to separate(), which must therefore hold wherever the cut is used.
     /// Applies to every family. Off by default until benchmarked.
     void setStrengthenCuts(bool enabled) { strengthen_cuts_ = enabled; }
+    /// Continuous columns of the model passed to separate() that are whole in
+    /// each of its solutions: every family then treats them as integer.
+    void setImpliedIntegers(std::vector<Index> cols) { implied_integers_ = std::move(cols); }
     /// The solve's LP iterations so far, which the clique search's work limit
     /// grows with (HiGHS's total_lp_iterations).
     void setLpIterations(std::int64_t n) { lp_iterations_ = n; }
@@ -304,6 +307,7 @@ private:
     bool implied_bound_domain_feedback_ = false;
     const CliqueTable* clique_table_ = nullptr;
     bool strengthen_cuts_ = false;
+    std::vector<Index> implied_integers_;
     Deadline deadline_;
     // pastDeadline()'s poll counter and latch. A manager is used from one
     // thread at a time.
@@ -313,7 +317,7 @@ private:
     static constexpr std::uint64_t kStepTicks = 32;
     static constexpr std::uint64_t kTableauTicks = 4;
     mutable std::uint64_t work_ = 0;
-    const LpProblem* problem_ = nullptr;  // set by separate() for maybeStrengthen
+    const LpProblem* problem_ = nullptr;  // for maybeStrengthen, within separate() only
 
     /// A bound that fixing a binary to 0 or 1 propagates to a non-binary
     /// column: HiGHS's Implication, kept by separateImpliedBoundProbing

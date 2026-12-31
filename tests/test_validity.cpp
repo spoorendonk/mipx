@@ -3835,6 +3835,7 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
              s.setCliqueTableEnabled(true);
              s.setRestartsEnabled(true);
              s.setCutStrengthening(true);
+             s.setImpliedIntegerCuts(true);
              s.setTreeCutsEnabled(true);
              s.setObjectivePropagationEnabled(true);
              PresolveOptions o = s.getRootPresolveOptions();
@@ -4651,6 +4652,8 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
          }},
         {"intersection and multi-row cuts (opt-in)", multiRowCuts},
         {"cut strengthening (opt-in)", [](MipSolver& s) { s.setCutStrengthening(true); }},
+        {"implied integer columns in cuts (opt-in)",
+         [](MipSolver& s) { s.setImpliedIntegerCuts(true); }},
         {"probing (opt-in) with the default clique table",
          [](MipSolver& s) { s.setProbingEnabled(true); }},
         {"clique table off", [](MipSolver& s) { s.setCliqueTableEnabled(false); }},
@@ -4673,6 +4676,7 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
              multiRowCuts(s);
              coefficientTightening(s);
              s.setCutStrengthening(true);
+             s.setImpliedIntegerCuts(true);
              s.setCliqueTableEnabled(true);
              s.setProbingEnabled(true);
              s.setRestartsEnabled(true);

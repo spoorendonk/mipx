@@ -1,5 +1,6 @@
 #include "mipx/separators.h"
 
+#include "../mip/implied_integers.h"
 #include "mipx/clique_table.h"
 #include "mipx/cut_strengthening.h"
 #include "mipx/solve_clock.h"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -133,9 +135,15 @@ bool SeparatorManager::isEnabled(CutFamily family) const {
     }
 }
 
-Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
+Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& model,
                                std::span<const Real> primals, CutPool& pool,
                                CutSeparationStats& stats, std::span<const Real> guide) {
+    // A copy on each call, as the bounds can have changed since the last one.
+    std::optional<LpProblem> typed;
+    if (!implied_integers_.empty()) {
+        typed = withIntegerColumns(model, implied_integers_);
+    }
+    const LpProblem& problem = typed ? *typed : model;
     problem_ = &problem;
     cliques_probed_ = false;
     Int total_added = 0;
@@ -199,6 +207,7 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
     runFamily(CutFamily::Tableau,
               [&](CutFamilyStats& s) { return separateTableau(lp, problem, primals, pool, s); });
 
+    problem_ = nullptr;
     return total_added;
 }
 

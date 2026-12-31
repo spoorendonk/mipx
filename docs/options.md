@@ -176,6 +176,8 @@ Cutting planes (MIP):
                                           (default off)
   --[no-]cut-strengthening                Tighten cut coefficients against the global bounds
                                           (default off)
+  --[no-]implied-integer-cuts             Cuts treat a continuous column as integer if an equation
+                                          makes it whole (default off)
   --[no-]path-cuts                        CMIR and path mixing cuts from paths of rows at the root
                                           (default on)
   --[no-]tableau-cuts                     Cover and CMIR cuts from simplex tableau rows at the root
