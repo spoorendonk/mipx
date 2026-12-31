@@ -7,8 +7,28 @@
 
 using namespace mipx;
 
-TEST_CASE("SymmetryManager detect backwards compatible", "[symmetry]") {
-    // Ensure the original detect() still works as before.
+TEST_CASE("SymmetryManager: equal columns in different rows share no orbit", "[symmetry]") {
+    // Alike but for the row: x0 <= 1 and 2 x1 <= 1, scaled to equal entries.
+    LpProblem lp;
+    lp.num_cols = 2;
+    lp.obj = {1.0, 1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {1.0, 1.0};
+    lp.col_type = {VarType::Binary, VarType::Binary};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {1.0, 0.5};
+    std::vector<Triplet> trips = {{0, 0, 1.0}, {1, 1, 1.0}};
+    lp.matrix = SparseMatrix(2, 2, std::move(trips));
+
+    SymmetryManager manager;
+    manager.detect(lp);
+    CHECK_FALSE(manager.hasSymmetry());
+    // A row x1 <= x0 or x0 <= x1 would cut off points of the model.
+    CHECK(manager.addSymmetryCuts(lp) == 0);
+}
+
+TEST_CASE("SymmetryManager: equal columns form one orbit", "[symmetry]") {
     LpProblem lp;
     lp.num_cols = 2;
     lp.obj = {1.0, 1.0};

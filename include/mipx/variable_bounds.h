@@ -4,7 +4,6 @@
 #include "mipx/deadline.h"
 
 #include <cstdint>
-#include <span>
 #include <vector>
 
 namespace mipx {
