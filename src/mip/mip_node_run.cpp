@@ -227,7 +227,9 @@ void MipSolver::NodeRun::learnLpInfeasibility(DeferredFixings* reasons, bool aft
     if (learnCheckedLpConflict(Status::Infeasible)) {
         return;
     }
-    if (use_conflicts) {
+    if (use_conflicts && !learns) {
+        learnPathConflict();
+    } else if (use_conflicts) {
         s.learnConflictFromNode(node.bound_changes, true, &lp,
                                 s.conflictRayShorteningActive() ? proof_rows : nullptr,
                                 temp_local_rows, fallback_scope, deferred_conflicts,
@@ -439,7 +441,7 @@ bool MipSolver::NodeRun::applyNodeBounds() {
     node_scratch.clause_trail.clear();
     node_cliques = s.node_clique_propagation_ && s.cliquePropagationActive();
     // A clique's own conflict is resolved through the trail without the LP's rows.
-    record_trail = explain_bounds || (node_cliques && use_conflicts);
+    record_trail = explain_bounds || (node_cliques && learns);
     if (node_cliques) {
         node_scratch.cliques.reset(s.clique_table_, s.problem_.num_cols);
         touched_vars.insert(touched_vars.end(), s.clique_seeds_.begin(), s.clique_seeds_.end());
@@ -707,7 +709,7 @@ bool MipSolver::NodeRun::applyNodeBounds() {
 bool MipSolver::NodeRun::propagateBeforeLp() {
     bool bound_conflict_tightened = false;
     bool clause_sos2_tightened = false;
-    if (reads_scoped_clauses) {
+    if (reads_scoped_clauses && learns) {
         const auto before = touched_vars.size();
         if (!s.propagateBoundConflicts(lp, conflict_cutoff, current_lower, current_upper,
                                        touched_vars, clause_bounds, deferred_conflicts,
@@ -752,10 +754,14 @@ bool MipSolver::NodeRun::propagateBeforeLp() {
         auto& propagator = node_scratch.pre_lp_propagator;
         if (!propagator) {
             propagator = std::make_unique<DomainPropagator>();
-            s.loadTreeDomain(*propagator,
-                             keep_pre_lp_bounds ? record_post_lp_reasons : record_reasons);
+            s.loadTreeDomain(*propagator, keep_pre_lp_bounds
+                                              ? may_explain_bounds || may_record_reasons
+                                              : may_record_reasons);
         }
         propagator->pushCheckpoint();
+        if (!(keep_pre_lp_bounds ? record_post_lp_reasons : record_reasons)) {
+            propagator->pauseReasons();
+        }
         propagator->setReasonLevel(node.depth);
         explainNodeBounds(*propagator);
         for (Index j : touched_vars) {

@@ -113,11 +113,14 @@ struct MipSolver::NodeRun {
     // A batch task's conflict work goes through its deferred buffer (#787).
     const bool use_conflicts =
         s.conflicts_enabled_ && (s.num_threads_ <= 1 || deferred_conflicts != nullptr);
+    // A quiet node of the back-off (setConflictBackOffEnabled) records no
+    // reasons and reads no clauses, and what it learns only bumps the scores.
+    const bool learns = use_conflicts && !s.conflict_back_off_.quiet;
     // The propagation behind these only prunes and explains, unless the node
     // keeps the bounds it finds (setPreLpPropagationBoundsEnabled).
     const bool use_bound_conflicts = use_conflicts && s.boundConflictLearningActive();
     const LpProblem* const proof_rows = node_scratch.conflict_proof_rows;
-    const bool use_lp_proofs = use_conflicts && s.lpConflictProofsActive() && proof_rows != nullptr;
+    const bool use_lp_proofs = learns && s.lpConflictProofsActive() && proof_rows != nullptr;
     // The work of the round, which the LP proofs' budget is a share of. start()
     // sets the node's work to 0, and `total` if the proofs are on.
     struct ProofBudgetWork {
@@ -136,13 +139,16 @@ struct MipSolver::NodeRun {
                                      ? std::min(conflict_cutoff, node.inherited_bounds->cutoff)
                                      : conflict_cutoff;
     std::optional<BoundReasonScope> fallback_scope;
-    const bool record_reasons =
+    const bool may_record_reasons =
         s.bound_reasons_enabled_ || use_bound_conflicts || use_reconvergence_cuts;
+    const bool record_reasons =
+        s.bound_reasons_enabled_ || (use_bound_conflicts && learns) || use_reconvergence_cuts;
     // The propagators that run after the node LP also record the reasons that a
     // conflict resting on a reduced-cost fixing is resolved through (#828).
-    const bool explain_bounds =
+    const bool may_explain_bounds =
         use_conflicts && proof_rows != nullptr &&
         (s.conflictRayShorteningActive() || s.boundConflictLearningActive());
+    const bool explain_bounds = may_explain_bounds && learns;
     const bool record_post_lp_reasons = record_reasons || explain_bounds;
     const std::span<const BranchDecision> reason_path =
         record_post_lp_reasons ? std::span<const BranchDecision>(node.bound_changes)

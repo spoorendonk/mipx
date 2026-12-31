@@ -6,6 +6,7 @@
 #include "mipx/objective_propagator.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -59,6 +60,7 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
     checkpoint_stack_.clear();
     clique_cursor_.reset();
     clique_tightenings_ = 0;
+    paused_reasons_.reset();
     if (record_reasons) {
         if (!reasons_) {
             reasons_.emplace();
@@ -1004,7 +1006,18 @@ void DomainPropagator::pushCheckpoint() {
     }
 }
 
+void DomainPropagator::pauseReasons() {
+    assert(!checkpoint_stack_.empty() && changes_.size() == checkpoint_stack_.back().changes);
+    if (reasons_) {
+        paused_reasons_ = std::exchange(reasons_, std::nullopt);
+        paused_at_ = checkpoint_stack_.size();
+    }
+}
+
 void DomainPropagator::popCheckpoint() {
+    if (paused_reasons_ && checkpoint_stack_.size() == paused_at_) {
+        reasons_ = std::exchange(paused_reasons_, std::nullopt);
+    }
     const auto [target, level, clique_cursor] = checkpoint_stack_.back();
     checkpoint_stack_.pop_back();
     reason_level_ = level;

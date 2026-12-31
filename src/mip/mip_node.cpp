@@ -377,6 +377,11 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // branches as usual.
     constexpr Int kMaxTightenings = 100;
     Int tightenings = 0;
+    // One decision for all the rounds of the node.
+    const bool backs_off = conflictBackOffActive();
+    if (backs_off) {
+        updateConflictBackOff();
+    }
     std::optional<BnbNode> tightened;
     const auto round = [&](bool first) {
         return processNodeRound(
@@ -400,6 +405,9 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         branched = round(false);
         node_iters_out += iterations;
         node_work_out += work;
+    }
+    if (backs_off) {
+        conflict_back_off_.quiet = false;  // what a restart learns is kept
     }
     return branched;
 }

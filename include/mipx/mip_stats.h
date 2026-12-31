@@ -185,6 +185,13 @@ struct MipCutStats {
 };
 
 struct MipConflictStats {
+    /// With MipSolver::setConflictBackOffEnabled(): the nodes it decided on, those
+    /// that recorded and learned nothing, and the times that the interval between
+    /// learning nodes grew and fell back to 1.
+    std::int64_t back_off_nodes = 0;
+    std::int64_t back_off_quiet = 0;
+    std::int64_t back_off_raised = 0;
+    std::int64_t back_off_reset = 0;
     Int learned = 0;
     Int reused = 0;
     Int pruned = 0;

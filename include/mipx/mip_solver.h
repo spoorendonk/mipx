@@ -709,6 +709,11 @@ public:
     }
     /// Index learned path no-goods in the serial tree. Off by default.
     void setConflictWatchesEnabled(bool enabled) { conflict_watches_enabled_ = enabled; }
+    /// Learn conflicts at fewer nodes of the serial tree, down to one in 64, while
+    /// they tighten and close little for their work. The other nodes still count
+    /// their path in the branching scores. No effect with more than one thread.
+    /// Off by default.
+    void setConflictBackOffEnabled(bool enabled) { conflict_back_off_enabled_ = enabled; }
     /// Collect extra comparison counters for serial conflict benchmarks.
     void setConflictBenchStats(bool enabled) { conflict_bench_stats_ = enabled; }
     /// Emit phase and search observations for verbose serial rapid-learning benchmarks.
@@ -1105,7 +1110,7 @@ public:
     }
     const MipConflictStats& getConflictStats() const { return conflict_stats_; }
     /// What the tree nodes' bound reasons took in the last solve(), counted
-    /// with setConflictBenchStats() only.
+    /// with setConflictBenchStats() or setConflictBackOffEnabled() only.
     const BoundReasonWork& getReasonWork() const { return reason_work_; }
     const MipSearchStats& getSearchStats() const { return search_stats_; }
     /// Work counters include all serial tree attempts in the last solve. A
@@ -1761,6 +1766,17 @@ private:
     [[nodiscard]] bool conflictRayShorteningActive() const {
         return conflict_ray_shortening_enabled_ && treeConflictsActive();
     }
+    /// For one thread only: the interval follows the counts of the whole search,
+    /// node by node, which parallel workers see late.
+    [[nodiscard]] bool conflictBackOffActive() const {
+        return conflict_back_off_enabled_ && conflicts_enabled_ && num_threads_ <= 1;
+    }
+    /// The back-off's decision for the serial tree's next node.
+    void updateConflictBackOff();
+    [[nodiscard]] std::uint64_t recordedReasonWork() const {
+        return reason_work_.bounds.load(std::memory_order_relaxed) +
+               reason_work_.scanned.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] bool reconvergenceCutsActive() const {
         return reconvergence_cuts_enabled_ && cuts_enabled_ &&
                cut_effort_mode_ != CutEffortMode::Off && conflicts_enabled_ && num_threads_ <= 1 &&
@@ -1832,8 +1848,9 @@ private:
     /// the bounds that the root fixed against its incumbent under that cutoff.
     void loadTreeDomain(DomainPropagator& dp, bool record_reasons) const {
         dp.load(problem_, record_reasons);
-        dp.countReasonWork(conflict_bench_stats_ ? &reason_work_ : nullptr);
-        if (record_reasons && conflict_bench_stats_) {
+        const bool counts = conflict_bench_stats_ || conflictBackOffActive();
+        dp.countReasonWork(counts ? &reason_work_ : nullptr);
+        if (record_reasons && counts) {
             reason_work_.loads.fetch_add(1, std::memory_order_relaxed);
         }
         dp.setImpliedIntegers(boundImpliedIntegers());
@@ -2276,6 +2293,7 @@ private:
     bool conflict_branch_override_enabled_ = true;
     bool conflict_watches_enabled_ = false;
     bool conflict_bench_stats_ = false;
+    bool conflict_back_off_enabled_ = false;
     bool rapid_learning_bench_stats_ = false;
     bool bound_reasons_enabled_ = false;
     // On since #1108, as one package with the probing until the best column is
@@ -2556,8 +2574,20 @@ private:
     // is multi-threaded, so this is atomic and folded into clique_stats_ when
     // the solve reports.
     std::atomic<Int> clique_node_attachments_{0};
-    /// Counted under conflict_bench_stats_, by const helpers of the nodes.
+    /// Counted under conflict_bench_stats_ or for the back-off, by const helpers
+    /// of the nodes.
     mutable BoundReasonWork reason_work_;
+    /// Learn at every interval-th node of the serial tree. The marks are the
+    /// counts at the start of the window.
+    struct ConflictBackOff {
+        Int interval = 1;
+        Int until_learning = 0;
+        bool quiet = false;  // the node at hand
+        std::uint64_t work_mark = 0;
+        std::int64_t gives_mark = 0;
+    } conflict_back_off_;
+    // Bounds recorded, supports scanned and clause literals checked in a window.
+    std::uint64_t conflict_back_off_window_ = 1'000'000;
     std::atomic<std::uint64_t> clique_node_tightenings_{0};
     bool node_clique_propagation_ = true;  // Of #1108's package.
     bool clique_table_probing_ = false;

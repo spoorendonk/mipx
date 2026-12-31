@@ -392,6 +392,8 @@ void MipSolver::SolveRun::reset() {
     s.cut_stats_ = {};
     s.root_cut_family_stats_ = {};
     s.conflict_stats_ = {};
+    s.conflict_back_off_ = {};
+    s.conflict_back_off_.work_mark = s.recordedReasonWork();
     s.branch_inference_coverage_stats_ = {};
     s.branch_cutoff_stats_.clear();
     s.branch_cutoff_comparison_stats_ = {};
