@@ -122,6 +122,8 @@ Presolve:
                                           reducing (default off, on for a MIP)
   --[no-]presolve-skip-bound-only-rounds  Start no new round for tightened bounds alone (LP)
                                           (default on)
+  --[no-]presolve-zero-cost-dual-fixing   Fix a column without cost at its upper bound where no row
+                                          keeps it from rising (default off)
   --[no-]presolve-extended-dual-fixing    Dual fixing where the bounds make the locking rows
                                           redundant (default off)
   --[no-]presolve-single-equation-dual-fixing

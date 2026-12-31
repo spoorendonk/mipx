@@ -924,6 +924,9 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions opposing_rows = o;
     opposing_rows.enable_mip_opposing_rows = true;
     cases.push_back({"MIP opposing rows (opt-in)", opposing_rows});
+    PresolveOptions zero_cost_dual = o;
+    zero_cost_dual.enable_zero_cost_dual_fixing = true;
+    cases.push_back({"zero-cost dual fixing (opt-in)", zero_cost_dual});
     PresolveOptions extended_dual = o;
     extended_dual.enable_extended_dual_fixing = true;
     cases.push_back({"extended dual fixing (opt-in)", extended_dual});
@@ -1002,6 +1005,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_mip_singleton_stuffing = true;
     all.enable_mip_singleton_exchange = true;
     all.enable_mip_opposing_rows = true;
+    all.enable_zero_cost_dual_fixing = true;
     all.enable_extended_dual_fixing = true;
     all.enable_dual_fixing_substitution = true;
     all.enable_dual_fixing_complement = true;
@@ -1089,6 +1093,10 @@ std::vector<PresolveReduction> presolveReductions() {
          [](const PresolveOptions& o) { return o.enable_activity_bound_tightening; }},
         {"dual fixing", &PresolveStats::dual_fixing_changes,
          [](const PresolveOptions& o) { return o.enable_dual_fixing; }},
+        {"zero-cost dual fixing", &PresolveStats::zero_cost_dual_fixing_changes,
+         [](const PresolveOptions& o) {
+             return o.enable_dual_fixing && o.enable_zero_cost_dual_fixing;
+         }},
         {"extended dual fixing", &PresolveStats::extended_dual_fixing_changes,
          [](const PresolveOptions& o) {
              return o.enable_dual_fixing && o.enable_extended_dual_fixing;

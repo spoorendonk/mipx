@@ -1330,8 +1330,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     }
     for (const char* rule :
          {"coeff-tightening", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
-          "proven-implied-equations", "parallel-cols", "doubleton-fill-in", "extended-dual-fixing",
-          "single-equation-dual-fixing", "probing", "size-gate"}) {
+          "proven-implied-equations", "parallel-cols", "doubleton-fill-in", "zero-cost-dual-fixing",
+          "extended-dual-fixing", "single-equation-dual-fixing", "probing", "size-gate"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);

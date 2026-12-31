@@ -5847,6 +5847,15 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
                 }
             }
         }
+        if (!fixed && options_.enable_zero_cost_dual_fixing && lp.obj[j] == 0.0 && up_locks == 0 &&
+            lp.col_upper[j] < kHugeBound) {
+            // prefer_down picked the lower side for a column without cost. With
+            // no up lock its upper bound is as good: moving x_j up keeps every
+            // row and leaves the objective as it is (#1177).
+            fixed = true;
+            fix_value = lp.col_upper[j];
+            ++stats_.zero_cost_dual_fixing_changes;
+        }
         if (!fixed && options_.enable_extended_dual_fixing) {
             // HiGHS's dualFixing (#366), its bound strengthening applied as a
             // fix: a column whose cost does not push it up (cost >= 0 when
@@ -5854,9 +5863,8 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             // whatever values its other columns take is optimal at l_j.
             // Moving it down there keeps those rows by that test, the others
             // because they do not lock it downward, and does not raise the
-            // objective. The same upward. A zero-cost column with no up locks
-            // is the case with no row to test; prefer_down picked the lower
-            // side for it and missed it.
+            // objective. The same upward. The zero-cost case above is the one
+            // with no row to test.
             //
             // With x_j at that bound the test is the row's whole least (most)
             // activity, so each locking side is redundant. A tested side can

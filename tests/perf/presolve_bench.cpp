@@ -65,7 +65,8 @@ const std::string kUsage =
     " <model> [--name NAME] [--format auto|mps|lp] [--repeats N]\n"
     "       [--csv FILE] [--check-postsolve [--solu FILE] [--rel-tol T] [--time-limit S]]\n"
     "       [--parallel-cols] [--free-col-substitution] [--doubleton-fill-in] [--aggregator]\n"
-    "       [--zero-cost-singletons] [--extended-dual-fixing] [--single-equation-dual-fixing]\n"
+    "       [--zero-cost-singletons] [--zero-cost-dual-fixing]\n"
+    "       [--extended-dual-fixing] [--single-equation-dual-fixing]\n"
     "       [--dual-fixing-substitution] [--dual-fixing-complement] [--dominated-columns] "
     "[--dependent-equations]\n"
     "       [--dual-implied-equations] [--sparsify] [--skip-bound-only-rounds]\n";
@@ -84,6 +85,8 @@ struct Options {
     bool aggregator = false;
     /// PresolveOptions::enable_zero_cost_singletons (#359)
     bool zero_cost_singletons = false;
+    /// PresolveOptions::enable_zero_cost_dual_fixing (#1177)
+    bool zero_cost_dual_fixing = false;
     /// PresolveOptions::enable_extended_dual_fixing (#366)
     bool extended_dual_fixing = false;
     /// PresolveOptions::enable_single_equation_dual_fixing (#367)
@@ -132,6 +135,8 @@ Options parse(int argc, char** argv) {
             opt.aggregator = true;
         } else if (arg == "--zero-cost-singletons") {
             opt.zero_cost_singletons = true;
+        } else if (arg == "--zero-cost-dual-fixing") {
+            opt.zero_cost_dual_fixing = true;
         } else if (arg == "--extended-dual-fixing") {
             opt.extended_dual_fixing = true;
         } else if (arg == "--single-equation-dual-fixing") {
@@ -415,6 +420,7 @@ int main(int argc, char** argv) {
         popts.enable_doubleton_fill_in = opt.doubleton_fill_in;
         popts.enable_aggregator = opt.aggregator;
         popts.enable_zero_cost_singletons = opt.zero_cost_singletons;
+        popts.enable_zero_cost_dual_fixing = opt.zero_cost_dual_fixing;
         popts.enable_extended_dual_fixing = opt.extended_dual_fixing;
         popts.enable_single_equation_dual_fixing = opt.single_equation_dual_fixing;
         popts.enable_dual_fixing_substitution = opt.dual_fixing_substitution;
@@ -466,6 +472,7 @@ int main(int argc, char** argv) {
     row.addInt("bounds_tightened", st.bounds_tightened);
     row.addInt("doubleton_fill_in", st.doubleton_fill_in);
     row.addInt("aggregator_fill_in", st.aggregator_fill_in);
+    row.addInt("zero_cost_dual_fixing", st.zero_cost_dual_fixing_changes);
     row.addInt("extended_dual_fixing", st.extended_dual_fixing_changes);
     row.addInt("single_equation_dual_fixing", st.single_equation_dual_fixing_changes);
     row.addInt("dual_fixing_substitution", st.dual_fixing_substitution_changes);

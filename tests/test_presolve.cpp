@@ -10170,6 +10170,61 @@ TEST_CASE("Presolve: extended dual fixing fixes what the cost-sign rule misses",
     }
 }
 
+TEST_CASE("Presolve: a zero-cost column with no up lock goes to its upper bound", "[presolve]") {
+    // The case alone, without the rest of the #366 extension (#1177).
+    PresolveOptions opts = extendedDualOptions(false);
+    opts.enable_zero_cost_dual_fixing = true;
+    const auto fixes = [&](const LpProblem& lp) {
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, opts);
+        CHECK(pointViolation(lp, full) <= 1e-9);
+        const Real direct = directOptimum(lp);
+        CHECK_THAT(objectiveAt(lp, full),
+                   WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+        CHECK(presolver.stats().extended_dual_fixing_changes == 0);
+        return presolver.stats().zero_cost_dual_fixing_changes;
+    };
+    SECTION("off by default") {
+        CHECK_FALSE(PresolveOptions{}.enable_zero_cost_dual_fixing);
+        Presolver presolver;
+        presolveSolvePostsolve(zeroCostUpModel(), presolver, PresolveOptions{});
+        CHECK(presolver.stats().zero_cost_dual_fixing_changes == 0);
+    }
+    SECTION("minimizing and maximizing") {
+        LpProblem lp = zeroCostUpModel();
+        CHECK(fixes(lp) == 1);
+        for (Real& cost : lp.obj) {
+            cost = -cost;
+        }
+        lp.sense = Sense::Maximize;
+        CHECK(fixes(lp) == 1);
+    }
+    SECTION("no finite upper bound") {
+        LpProblem lp = zeroCostUpModel();
+        lp.col_upper[0] = kInf;
+        CHECK(fixes(lp) == 0);
+    }
+    SECTION("a cost, however small") {
+        LpProblem lp = zeroCostUpModel();
+        lp.obj[0] = 1e-9;
+        CHECK(fixes(lp) == 0);
+    }
+    SECTION("an up lock") {
+        // x + y <= 12 too: x cannot go to 5 for every y.
+        LpProblem lp = rowsModel({0.0, 1.0, 1.0}, {0.0, 0.0, 0.0}, {5.0, 10.0, 10.0},
+                                 {{2.0, kInf, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                                  {1.0, kInf, {{0, 1.0}, {1, -1.0}, {2, 2.0}}},
+                                  {-kInf, 12.0, {{0, 1.0}, {1, 1.0}}}});
+        CHECK(fixes(lp) == 0);
+    }
+    SECTION("the extension alone still has the case") {
+        Presolver presolver;
+        checkExtendedDual(zeroCostUpModel(), presolver);
+        CHECK(presolver.stats().zero_cost_dual_fixing_changes == 0);
+        CHECK(presolver.stats().extended_dual_fixing_changes >= 1);
+    }
+}
+
 namespace {
 
 /// The options of the single-equation dual fixing tests (#367): dual

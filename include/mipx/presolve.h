@@ -237,6 +237,9 @@ struct PresolveStats {
     /// Bounds moved by Presolver::setObjectiveCutoff's cutoff (#896).
     Index objective_cutoff_changes = 0;
     Index dual_fixing_changes = 0;
+    /// Of dual_fixing_changes, the columns without cost fixed at their upper
+    /// bound (enable_zero_cost_dual_fixing, #1177).
+    Index zero_cost_dual_fixing_changes = 0;
     /// Of dual_fixing_changes, the columns fixed by the cases
     /// enable_extended_dual_fixing adds (#366).
     Index extended_dual_fixing_changes = 0;
@@ -856,6 +859,13 @@ struct PresolveOptions {
     /// proof log. MipSolver leaves it out of its sub-MIPs and of the presolve
     /// after a root restart, where it was not measured. On for a MIP, in mip().
     bool enable_aggregator_long_pass = false;
+    /// Dual fixing of a column without cost that no row keeps from rising, at
+    /// its finite upper bound (#1177). The cost-sign rule tries such a column
+    /// at its lower bound only. A model with big-M rows gets many of them once
+    /// the objective cutoff has fixed binaries: a row r_i + r_j - z <= 1 whose
+    /// pair needs no order any more holds z back from below only. Requires
+    /// enable_dual_fixing. Part of enable_extended_dual_fixing. Off by default.
+    bool enable_zero_cost_dual_fixing = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
     /// for any method, with the rules that a MIP panel supports switched on.

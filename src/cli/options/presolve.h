@@ -76,6 +76,8 @@ inline constexpr auto kPresolveRules = std::to_array<PresolveRule>({
      "Hold the costly rules back until the cheap ones stop reducing"},
     {"skip-bound-only-rounds", &PresolveOptions::skip_bound_only_rounds,
      "Start no new round for tightened bounds alone (LP)", true},
+    {"zero-cost-dual-fixing", &PresolveOptions::enable_zero_cost_dual_fixing,
+     "Fix a column without cost at its upper bound where no row keeps it from rising"},
     {"extended-dual-fixing", &PresolveOptions::enable_extended_dual_fixing,
      "Dual fixing where the bounds make the locking rows redundant"},
     {"single-equation-dual-fixing", &PresolveOptions::enable_single_equation_dual_fixing,
