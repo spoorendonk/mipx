@@ -606,15 +606,7 @@ public:
                                       const BranchSideCheck* refutes = nullptr) const;
 
 private:
-    template <typename RecordProbe>
-    BranchingSelection selectWithProbeSink(
-        DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
-        std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
-        bool force_strong_branch, Int probe_budget, Int probe_threads,
-        std::int64_t uncounted_probe_iterations, BranchingTelemetry& telemetry,
-        std::span<const Real> conflict_activity, BranchSelectionHistories histories,
-        BranchSelectionTrace* trace, const BranchSideCheck* refutes,
-        RecordProbe record_probe) const;
+    struct SelectRun;  // One selection, in src/mip/branching_select.cpp.
 
     struct PseudoCost {
         Real up = 0.0;
@@ -762,6 +754,7 @@ private:
     Real pseudocost_fallback_ = 1.0;
     BranchScoreMode score_mode_ = BranchScoreMode::LargerGain;
     static constexpr Real kStrongInfeasibleGain = 1e4;
+    static constexpr Real kConflictTermWeight = 1e-2;  // In hybridScore().
 };
 
 /// Pseudocost-based node estimate for a solved node.

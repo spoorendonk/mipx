@@ -44,6 +44,7 @@ add_library(mipx STATIC
     mip/clique_table.cpp
     mip/node_queue.cpp
     mip/branching.cpp
+    mip/branching_select.cpp
     mip/reduced_cost_fixer.cpp
     mip/root_cutoff_feedback.cpp
     mip/slack_cuts.cpp
