@@ -14,7 +14,6 @@
 
 #include "mipx/barrier.h"
 #include "mipx/dual_simplex.h"
-#include "mipx/mip_solver.h"
 #include "mipx/pdlp.h"
 #include "mipx/presolve.h"
 #include "mipx/sifting.h"
@@ -33,6 +32,10 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+namespace mipx {
+class MipSolver;
+}
 
 namespace mipx::cli {
 

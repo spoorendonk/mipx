@@ -2,6 +2,7 @@
 
 #include "../option.h"
 #include "mipx/io.h"
+#include "mipx/mip_solver.h"
 
 #include <cmath>
 

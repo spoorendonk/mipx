@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../option.h"
+#include "mipx/mip_solver.h"
 
 namespace mipx::cli {
 

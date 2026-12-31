@@ -2,6 +2,7 @@
 #include "mipx/clique_table.h"
 #include "mipx/conflict_graph.h"
 #include "mipx/implication_graph.h"
+#include "mipx/mip_stats.h"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>

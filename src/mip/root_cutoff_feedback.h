@@ -1,10 +1,20 @@
 #pragma once
 
+#include "mipx/deadline.h"
+#include "mipx/domain.h"
 #include "mipx/dual_simplex.h"
-#include "mipx/mip_solver.h"
-#include "mipx/mip_stats.h"
+#include "mipx/objective_propagator.h"
+#include "mipx/reduced_cost_fixer.h"
+
+#include <optional>
+#include <span>
+#include <vector>
 
 namespace mipx {
+
+class CliqueTable;
+class ImplicationGraph;
+struct MipCutStats;
 
 struct RootCutBound {
     Index col;

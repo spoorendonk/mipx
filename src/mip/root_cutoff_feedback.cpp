@@ -1,6 +1,7 @@
 #include "root_cutoff_feedback.h"
 
 #include "mipx/domain.h"
+#include "mipx/mip_stats.h"
 
 #include <algorithm>
 #include <numeric>

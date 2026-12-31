@@ -2,6 +2,7 @@
 
 #include "../option.h"
 #include "method.h"
+#include "mipx/mip_solver.h"
 
 #include <array>
 #include <deque>

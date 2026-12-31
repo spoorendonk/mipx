@@ -2,6 +2,7 @@
 
 #include "../option.h"
 #include "mipx/heuristic_runtime.h"
+#include "mipx/mip_solver.h"
 
 #include <charconv>
 #include <cmath>
