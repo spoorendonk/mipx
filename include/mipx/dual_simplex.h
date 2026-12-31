@@ -1513,7 +1513,10 @@ private:
     // (#307, #306, #305). Checked skips a check already passed by the warm
     // verdict. Refuted requires verification before replacing the warm point.
     enum class CleanupCheck { Unchecked, Checked, Refuted };
-    LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, CleanupCheck check);
+    // `point`: the current point's, if the caller has it.
+    struct UnscaledPoint;
+    LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, CleanupCheck check,
+                             const UnscaledPoint* point = nullptr);
     bool dualRayMeetsContract() const;
     // A Farkas proof for the model beyond round-off, read in the model's
     // units on scaled or unscaled data; not the contract's tolerances (#602,
@@ -1525,7 +1528,18 @@ private:
     // round-off (#670).
     bool dualRayProves(const Deadline& deadline, bool contract_d = false) const;
     bool primalRayHoldsUnscaled(const Deadline& deadline) const;
-    bool optimalityHoldsUnscaled() const;
+    // The primal point in the model's units, with each row's activity and
+    // largest term (at least 1): what the two checks below both read.
+    struct UnscaledPoint {
+        std::vector<Real> x;
+        std::vector<Real> activity;
+        std::vector<Real> largest_term;
+    };
+    UnscaledPoint unscaledPoint() const;
+    bool optimalityHoldsUnscaled(const UnscaledPoint& point) const;
+    bool optimalityHoldsUnscaled() const { return optimalityHoldsUnscaled(unscaledPoint()); }
+    // primalHoldsUnscaled(true) of the point.
+    bool pointHoldsTight(const UnscaledPoint& point) const;
     // `tight`: absolute, as pointViolation() reads a point (#304).
     bool primalHoldsUnscaled(bool tight = false) const;
     // Replace an uncertified verdict by `status`, a non-verdict, keeping the

@@ -2,6 +2,7 @@
 
 #include "dual_simplex_pass.h"
 #include "nonbasic_row_matrix.h"
+#include "row_price_kernel.h"
 
 #include <algorithm>
 #include <array>
@@ -1003,35 +1004,66 @@ void DualSimplexSolver::computeDuals() {
 
     std::vector<Real> cb(num_rows_, 0.0);
     lapWork(ActualWorkStats::Other);
+    std::uint64_t basic_entries = 0;
+    for (Index i = 0; i < num_rows_; ++i) {
+        const Index k = basis_[i];
+        cb[i] = varCost(k);
+        if (k < num_cols_) {
+            basic_entries += static_cast<std::uint64_t>(matrix_.col(k).size());
+        }
+    }
+    const std::uint64_t col_entries =
+        static_cast<std::uint64_t>(matrix_.numNonzeros()) - basic_entries;
     // Charge: each variable, the dot product of each nonbasic structural
     // column, and the rows.
-    std::uint64_t visited =
-        static_cast<std::uint64_t>(numVars()) + 2 * static_cast<std::uint64_t>(num_rows_);
-    for (Index i = 0; i < num_rows_; ++i) {
-        cb[i] = varCost(basis_[i]);
-    }
+    const std::uint64_t visited = static_cast<std::uint64_t>(numVars()) +
+                                  2 * static_cast<std::uint64_t>(num_rows_) + col_entries;
 
     // BTRAN: y = B^{-T} * c_B
     lu_.btran(cb);
     dual_ = cb;
 
-    // Reduced costs.
-    for (Index k = 0; k < numVars(); ++k) {
-        if (var_status_[k] == BasisStatus::Basic) {
-            reduced_cost_[k] = 0.0;
-        } else if (k < num_cols_) {
-            // Structural: rc = c_k - y^T * A_col_k.
+    // Reduced costs of the structurals, rc_k = c_k - y^T * A_col_k: along the
+    // rows that have a multiplier where those hold fewer entries than the
+    // nonbasic columns. Rows and columns are both stored in order and a zero
+    // y_i takes nothing off, so the terms and their order are the same, and so
+    // are the numbers, but for the sign of a zero, unless the compiler fuses
+    // the loop by columns (GCC does not). The charge is the columns' either way.
+    std::uint64_t row_entries = 0;
+    for (Index i = 0; i < num_rows_; ++i) {
+        if (dual_[i] != 0.0) {
+            row_entries += static_cast<std::uint64_t>(matrix_.row(i).size());
+        }
+    }
+    if (row_entries < col_entries) {
+        std::copy_n(obj_.begin(), num_cols_, reduced_cost_.begin());
+        for (Index i = 0; i < num_rows_; ++i) {
+            const Real yi = dual_[i];
+            if (yi == 0.0) {
+                continue;
+            }
+            // Not a loop here: the compiler may fuse its products into the
+            // subtractions, where it does not in the loop by columns.
+            const auto rv = matrix_.row(i);
+            addScaledUntracked(reduced_cost_.data(), -yi, rv.indices, rv.values);
+        }
+    } else {
+        for (Index k = 0; k < num_cols_; ++k) {
+            if (var_status_[k] == BasisStatus::Basic) {
+                continue;  // zeroed below
+            }
             Real rc = obj_[k];
             auto cv = matrix_.col(k);
-            visited += static_cast<std::uint64_t>(cv.size());
             for (Index p = 0; p < cv.size(); ++p) {
                 rc -= dual_[cv.indices[p]] * cv.values[p];
             }
             reduced_cost_[k] = rc;
-        } else {
-            // Slack (n+i): rc = 0 - y^T * (-e_i) = y_i.
-            reduced_cost_[k] = dual_[k - num_cols_];
         }
+    }
+    // Slack (n+i): rc = 0 - y^T * (-e_i) = y_i. A basic variable has none.
+    std::copy_n(dual_.begin(), num_rows_, reduced_cost_.begin() + num_cols_);
+    for (Index i = 0; i < num_rows_; ++i) {
+        reduced_cost_[basis_[i]] = 0.0;
     }
     chargeWork(ActualWorkStats::Rebuild, visited);
     lapWork(ActualWorkStats::Rebuild);
@@ -1712,8 +1744,9 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
         return cleanUpUnscaled(res, deadline, CleanupCheck::Unchecked);
     }
     if (res.status == Status::Optimal) {
-        if (optimalityHoldsUnscaled()) {
-            return cleanUpUnscaled(res, deadline, CleanupCheck::Checked);
+        const UnscaledPoint point = unscaledPoint();
+        if (optimalityHoldsUnscaled(point)) {
+            return cleanUpUnscaled(res, deadline, CleanupCheck::Checked, &point);
         }
         // Repair it on the unscaled model from its own basis first: on
         // lotsize the cold starts took 82% of the tree's LP iterations
@@ -2209,6 +2242,30 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
     return mag > 0.0L && alpha - beta_up > sums;
 }
 
+// By columns, leaving out those at zero, which add nothing. Rows and columns
+// are both stored in order, so each row's terms are added in the order of a
+// pass along the row, and the sums are the same to the last bit.
+DualSimplexSolver::UnscaledPoint DualSimplexSolver::unscaledPoint() const {
+    const auto uz = [](Index k) { return static_cast<std::size_t>(k); };
+    UnscaledPoint point{getPrimalValues(), std::vector<Real>(uz(num_rows_), 0.0),
+                        std::vector<Real>(uz(num_rows_), 1.0)};
+    for (Index j = 0; j < num_cols_; ++j) {
+        const Real xj = point.x[uz(j)];
+        if (xj == 0.0) {
+            continue;
+        }
+        const Real cs = scaled_ ? col_scale_[uz(j)] : 1.0;
+        const auto cv = matrix_.col(j);
+        for (Index p = 0; p < cv.size(); ++p) {
+            const std::size_t i = uz(cv.indices[p]);
+            const Real t = cv.values[p] / ((scaled_ ? row_scale_[i] : 1.0) * cs) * xj;
+            point.activity[i] += t;
+            point.largest_term[i] = std::max(point.largest_term[i], std::abs(t));
+        }
+    }
+    return point;
+}
+
 // The optimum read back in the model's units: rows within a relative
 // kUnscaledRelTol of their sides, no multiplier of the wrong sign on a side or
 // bound that is infinite, and c^T x within kUnscaledRelTol of the Lagrangian
@@ -2240,9 +2297,9 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
 // tolerance on a basic column far from its finite bound, which the Lagrangian bound counts as d_j
 // (x_j - bound_j). Loosening kUnscaledRelTol would let more ill-conditioned optima through, so it
 // stays.
-bool DualSimplexSolver::optimalityHoldsUnscaled() const {
+bool DualSimplexSolver::optimalityHoldsUnscaled(const UnscaledPoint& point) const {
     const auto uz = [](Index k) { return static_cast<std::size_t>(k); };
-    const std::vector<Real> x = getPrimalValues();
+    const std::vector<Real>& x = point.x;
     const std::vector<Real> y = getDualValues();
     const Real s = sense_ == Sense::Maximize ? -1.0 : 1.0;
     // Reduced costs in minimization terms, d = c - A^T y, and the largest
@@ -2267,18 +2324,18 @@ bool DualSimplexSolver::optimalityHoldsUnscaled() const {
         const Real up = row_upper_[i] == kInf ? kInf : row_upper_[i] / rs;
         const Real yi = s * y[uz(i)];
         yi_min[uz(i)] = yi;
-        Real act = 0.0;
-        Real mag = 1.0;
-        const auto rv = matrix_.row(i);
-        for (Index k = 0; k < rv.size(); ++k) {
-            const Index j = rv.indices[k];
-            const Real a = rv.values[k] / (rs * (scaled_ ? col_scale_[j] : 1.0));
-            const Real t = a * x[uz(j)];
-            act += t;
-            mag = std::max(mag, std::abs(t));
-            row_max[uz(i)] = std::max(row_max[uz(i)], std::abs(a));
-            d[uz(j)] -= a * yi;
-            d_mag[uz(j)] = std::max(d_mag[uz(j)], std::abs(a * yi));
+        const Real act = point.activity[uz(i)];
+        Real mag = point.largest_term[uz(i)];
+        // A row without a multiplier takes no part in the reduced costs.
+        if (yi != 0.0) {
+            const auto rv = matrix_.row(i);
+            for (Index k = 0; k < rv.size(); ++k) {
+                const Index j = rv.indices[k];
+                const Real a = rv.values[k] / (rs * (scaled_ ? col_scale_[j] : 1.0));
+                row_max[uz(i)] = std::max(row_max[uz(i)], std::abs(a));
+                d[uz(j)] -= a * yi;
+                d_mag[uz(j)] = std::max(d_mag[uz(j)], std::abs(a * yi));
+            }
         }
         if (std::isfinite(lo)) {
             mag = std::max(mag, std::abs(lo));
@@ -2389,9 +2446,12 @@ bool DualSimplexSolver::optimalityHoldsUnscaled() const {
 // against terms of 1.2e5, 1.7e-10 of them, where the scaled tolerance is
 // kPrimalTol / rs_i).
 bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
+    if (tight) {
+        return pointHoldsTight(unscaledPoint());
+    }
     const auto uz = [](Index k) { return static_cast<std::size_t>(k); };
     const std::vector<Real> x = getPrimalValues();
-    std::vector<Real> reach(tight ? 0 : uz(num_cols_), kInf);
+    std::vector<Real> reach(uz(num_cols_), kInf);
     for (Index i = 0; i < num_rows_; ++i) {
         const Real rs = scaled_ ? row_scale_[i] : 1.0;
         const Real lo = row_lower_[i] == -kInf ? -kInf : row_lower_[i] / rs;
@@ -2406,17 +2466,6 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
             const Real t = entry(k) * x[uz(rv.indices[k])];
             act += t;
             mag = std::max(mag, std::abs(t));
-        }
-        if (tight) {
-            // Each side by its own size: a ranged row [0, 1e8] resolves 1e-6
-            // at 0. An infinite side gets an infinite allowance.
-            const auto side_tol = [&](Real side) {
-                return std::max(kUnscaledAbsTol, kResolvableRelTol * std::max(mag, std::abs(side)));
-            };
-            if (act < lo - side_tol(lo) || act > up + side_tol(up)) {
-                return false;
-            }
-            continue;
         }
         if (std::isfinite(lo)) {
             mag = std::max(mag, std::abs(lo));
@@ -2441,15 +2490,6 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
         const Real lo = col_lower_[j] == -kInf ? -kInf : col_lower_[j] * cs;
         const Real up = col_upper_[j] == kInf ? kInf : col_upper_[j] * cs;
         const Real xj = x[uz(j)];
-        if (tight) {
-            const auto side_tol = [&](Real side) {
-                return std::max(kUnscaledAbsTol, kResolvableRelTol * std::abs(side));
-            };
-            if (xj < lo - side_tol(lo) || xj > up + side_tol(up)) {
-                return false;
-            }
-            continue;
-        }
         Real mag = std::max(1.0, std::abs(xj));
         if (std::isfinite(lo)) {
             mag = std::max(mag, std::abs(lo));
@@ -2462,6 +2502,38 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
             tol = std::max(tol, reach[uz(j)]);
         }
         if (xj < lo - tol || xj > up + tol) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool DualSimplexSolver::pointHoldsTight(const UnscaledPoint& point) const {
+    const auto uz = [](Index k) { return static_cast<std::size_t>(k); };
+    for (Index i = 0; i < num_rows_; ++i) {
+        const Real rs = scaled_ ? row_scale_[uz(i)] : 1.0;
+        const Real lo = row_lower_[uz(i)] == -kInf ? -kInf : row_lower_[uz(i)] / rs;
+        const Real up = row_upper_[uz(i)] == kInf ? kInf : row_upper_[uz(i)] / rs;
+        const Real act = point.activity[uz(i)];
+        // Each side by its own size: a ranged row [0, 1e8] resolves 1e-6
+        // at 0. An infinite side gets an infinite allowance.
+        const auto side_tol = [&](Real side) {
+            return std::max(kUnscaledAbsTol, kResolvableRelTol * std::max(point.largest_term[uz(i)],
+                                                                          std::abs(side)));
+        };
+        if (act < lo - side_tol(lo) || act > up + side_tol(up)) {
+            return false;
+        }
+    }
+    for (Index j = 0; j < num_cols_; ++j) {
+        const Real cs = scaled_ ? col_scale_[uz(j)] : 1.0;
+        const Real lo = col_lower_[uz(j)] == -kInf ? -kInf : col_lower_[uz(j)] * cs;
+        const Real up = col_upper_[uz(j)] == kInf ? kInf : col_upper_[uz(j)] * cs;
+        const Real xj = point.x[uz(j)];
+        const auto side_tol = [&](Real side) {
+            return std::max(kUnscaledAbsTol, kResolvableRelTol * std::abs(side));
+        };
+        if (xj < lo - side_tol(lo) || xj > up + side_tol(up)) {
             return false;
         }
     }
@@ -2531,7 +2603,7 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // On default, with no option to turn it off (#313): it fires only on a
 // verdict the model's units refute.
 LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadline,
-                                            CleanupCheck check) {
+                                            CleanupCheck check, const UnscaledPoint* point) {
     if (!scaled_ || !has_basis_) {
         return res;
     }
@@ -2547,9 +2619,13 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         // point that holds it holds relatively too: one pass on the common
         // path, every warm B&B node's. A point that holds relatively but
         // misses absolutely is cleaned up too, and kept as one that holds.
-        tight_held = primalHoldsUnscaled(true);
+        std::optional<UnscaledPoint> own;
+        if (point == nullptr) {
+            point = &own.emplace(unscaledPoint());
+        }
+        tight_held = pointHoldsTight(*point);
         primal_held = tight_held || (!refuted && primalHoldsUnscaled());
-        if (primal_held && !refuted && (checked || optimalityHoldsUnscaled())) {
+        if (primal_held && !refuted && (checked || optimalityHoldsUnscaled(*point))) {
             if (tight_held) {
                 return res;
             }
