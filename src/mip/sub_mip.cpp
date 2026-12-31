@@ -451,6 +451,84 @@ private:
 
 }  // namespace
 
+void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& run) {
+    total.ran = total.ran || run.ran;
+    total.tree_calls += run.tree_calls;
+    total.skipped_no_point += run.skipped_no_point;
+    total.dive_nodes += run.dive_nodes;
+    total.backtracks += run.backtracks;
+    total.sub_mips += run.sub_mips;
+    total.sub_mip_nodes += run.sub_mip_nodes;
+    total.sub_mips_infeasible += run.sub_mips_infeasible;
+    total.sub_mip_plunge_nodes += run.sub_mip_plunge_nodes;
+    total.sub_mips_stalled += run.sub_mips_stalled;
+    total.sub_mips_lp_limited += run.sub_mips_lp_limited;
+    total.dive_lps_resolved += run.dive_lps_resolved;
+    total.root_lps_resolved += run.root_lps_resolved;
+    total.fixing_rate = run.fixing_rate;
+    total.incumbents += run.incumbents;
+    total.lp_iterations += run.lp_iterations;
+    total.work_units += run.work_units;
+    total.stopped_at_lp_allowance = total.stopped_at_lp_allowance || run.stopped_at_lp_allowance;
+}
+
+std::vector<Index> linkedIntegerColumns(const LpProblem& problem, const DomainPropagator& domain,
+                                        Index count, std::uint64_t salt) {
+    const Index n = problem.num_cols;
+    // Where the search goes on: every open integer column, in a drawn order.
+    std::vector<std::pair<std::uint64_t, Index>> starts;
+    std::vector<bool> seen(n);
+    for (Index j = 0; j < n; ++j) {
+        seen[j] = domain.getLower(j) >= domain.getUpper(j);
+        if (!seen[j] && isIntegerColumn(problem.col_type[j])) {
+            starts.emplace_back(mixHash(salt ^ mixHash(static_cast<std::uint64_t>(j))), j);
+        }
+    }
+    std::ranges::sort(starts);
+
+    std::vector<Index> linked;
+    std::vector<bool> row_seen(problem.num_rows);
+    std::vector<Index> queue;
+    std::vector<std::pair<std::uint64_t, Index>> layer;
+    for (const auto& [draw, start] : starts) {
+        if (seen[start]) {
+            continue;
+        }
+        seen[start] = true;
+        queue.assign(1, start);
+        for (std::size_t head = 0; head < queue.size(); ++head) {
+            const Index j = queue[head];
+            if (isIntegerColumn(problem.col_type[j])) {
+                if (std::cmp_greater_equal(linked.size(), count)) {
+                    return linked;
+                }
+                linked.push_back(j);
+            }
+            // Its neighbours over all its rows, drawn together: a long row, as a
+            // capacity over all items, does not go before the others.
+            layer.clear();
+            for (const Index i : problem.matrix.col(j).indices) {
+                if (row_seen[i]) {
+                    continue;
+                }
+                row_seen[i] = true;
+                for (const Index k : problem.matrix.row(i).indices) {
+                    if (!seen[k]) {
+                        seen[k] = true;
+                        layer.emplace_back(mixHash(salt + mixHash(static_cast<std::uint64_t>(k))),
+                                           k);
+                    }
+                }
+            }
+            std::ranges::sort(layer);
+            for (const auto& [key, k] : layer) {
+                queue.push_back(k);
+            }
+        }
+    }
+    return linked;
+}
+
 LpProblem fixedSubMip(const LpProblem& problem, const DomainPropagator& domain) {
     LpProblem sub = problem;
     for (Index j = 0; j < sub.num_cols; ++j) {
@@ -1333,6 +1411,85 @@ void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const 
             maxfixingrate, false);
     };
     dive.run(fixColumns, allowed);
+}
+
+bool MipSolver::subMipRowsDue(const RowSubMips& rows, Int nodes_explored) const {
+    return !rows.last_node || nodes_explored - *rows.last_node >= kSubMipRinsNodeSpacing;
+}
+
+bool MipSolver::runSubMipRows(RowSubMips& rows, Int nodes_explored, Int& total_lp_iterations,
+                              double& total_work, SolutionPool& solutions, Real& incumbent,
+                              std::vector<Real>& best_solution,
+                              const std::function<double()>& elapsed) {
+    constexpr Real kFewestFree = 0.1;
+    constexpr Real kMostFree = 0.9;
+    constexpr Real kResize = 1.5;
+    const Index n = problem_.num_cols;
+    const std::vector<Real> point = best_solution.empty() ? restart_guide_ : best_solution;
+    if (std::cmp_less(point.size(), n)) {
+        return false;
+    }
+    DomainPropagator domain;
+    domain.load(problem_);
+    if (!domain.propagate()) {
+        return false;
+    }
+    FixingRate fixing_rate(domain, problem_.col_type);
+    const auto count = static_cast<Index>(
+        std::ceil(rows.free_share * static_cast<Real>(fixing_rate.numInteger())));
+    const std::uint64_t salt = mixHash(static_cast<std::uint64_t>(nodes_explored) + 0x1178U);
+    std::vector<bool> free(n);
+    for (const Index j : linkedIntegerColumns(problem_, domain, count, salt)) {
+        free[j] = true;
+    }
+    MipRootSubMipStats run{.ran = true, .tree_calls = 1};
+    rows.last_node = nodes_explored;
+    for (Index j = 0; j < n; ++j) {
+        const Real value = std::round(point[j]);
+        // A point from before a restart can be outside the bounds of this run.
+        if (!free[j] && isIntegerColumn(problem_.col_type[j]) &&
+            domain.getLower(j) < domain.getUpper(j) && value >= domain.getLower(j) &&
+            value <= domain.getUpper(j)) {
+            domain.setBound(j, value, value);
+        }
+    }
+    const Real before = incumbent;
+    bool closed = !domain.propagate();  // Nothing is left, as after an infeasible sub-MIP.
+    run.fixing_rate = fixing_rate.get();
+    if (!closed) {
+        // RINS sets its fixing rates by those of the sub-MIPs before it, which
+        // these are not to move.
+        const RootSubMipHistory history = root_submip_history_;
+        work_before_submip_ = searchWork(total_work);
+        const MipResult result = solveRootSubMip(
+            domain, run.fixing_rate, fixing_rate.unfixedShare(), "submip_rows", salt, run,
+            solutions, incumbent, best_solution, kSubMipNodeLimit + nodes_explored / 20,
+            lpIterationsLeft(total_lp_iterations), nullptr);
+        root_submip_history_.infeasible_rates = history.infeasible_rates;
+        root_submip_history_.infeasible = history.infeasible;
+        root_submip_history_.success_rates = history.success_rates;
+        root_submip_history_.successes = history.successes;
+        // Presolve alone can solve one, and then gives the incumbent back.
+        closed = result.status == Status::Infeasible || result.status == Status::Optimal;
+    }
+    if (run.incumbents == 0) {
+        rows.free_share = closed ? std::min(kMostFree, rows.free_share * kResize)
+                                 : std::max(kFewestFree, rows.free_share / kResize);
+    }
+    const bool improved = incumbent < before;
+    total_lp_iterations += run.lp_iterations;
+    total_work += run.work_units;
+    if (verbose_) {
+        log_.log(
+            "Sub-MIP rows: node=%d free=%d of=%d sub_mips=%d infeasible=%d stalled=%d "
+            "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
+            "incumbent=%.10g time=%.2f\n",
+            nodes_explored, count, fixing_rate.numInteger(), run.sub_mips, run.sub_mips_infeasible,
+            run.sub_mips_stalled, run.sub_mip_nodes, run.fixing_rate, run.incumbents,
+            run.lp_iterations, run.work_units, log_obj_sign_ * incumbent, elapsed());
+    }
+    addSubMipStats(submip_rows_stats_, run);
+    return improved;
 }
 
 }  // namespace mipx

@@ -1720,6 +1720,196 @@ TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last",
     CHECK(ran > 0);
 }
 
+/// Columns in a chain, a row over each two neighbours; every second one, from the
+/// first, is binary, the others continuous.
+static LpProblem chainModel(Index columns) {
+    LpProblem lp;
+    lp.num_cols = columns;
+    lp.num_rows = columns - 1;
+    lp.obj.assign(columns, 1.0);
+    lp.col_lower.assign(columns, 0.0);
+    lp.col_upper.assign(columns, 1.0);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < columns; ++j) {
+        lp.col_type.push_back(j % 2 == 0 ? VarType::Binary : VarType::Continuous);
+        if (j + 1 < columns) {
+            entries.push_back({j, j, 1.0});
+            entries.push_back({j, j + 1, 1.0});
+        }
+    }
+    lp.row_lower.assign(lp.num_rows, 0.0);
+    lp.row_upper.assign(lp.num_rows, 2.0);
+    lp.matrix = SparseMatrix(lp.num_rows, columns, entries);
+    return lp;
+}
+
+TEST_CASE("Sub-MIP rows: it frees the integer columns nearest to a drawn one", "[rootsubmip]") {
+    const LpProblem lp = chainModel(41);  // Binaries 0, 2, ..., 40.
+    DomainPropagator domain;
+    domain.load(lp);
+    std::vector<Index> firsts;
+    for (std::uint64_t salt = 0; salt < 30; ++salt) {
+        auto linked = linkedIntegerColumns(lp, domain, 7, salt);
+        CHECK(linked == linkedIntegerColumns(lp, domain, 7, salt));
+        REQUIRE(linked.size() == 7);
+        firsts.push_back(linked.front());
+        std::ranges::sort(linked);
+        CAPTURE(salt, linked);
+        // Through the continuous columns between them, and with no gap.
+        CHECK(linked.front() % 2 == 0);
+        CHECK(linked.back() - linked.front() == 12);
+    }
+    std::ranges::sort(firsts);
+    firsts.erase(std::ranges::unique(firsts).begin(), firsts.end());
+    CHECK(firsts.size() > 5);
+
+    // A fixed column is neither taken nor passed: 0 to 18 and 22 to 40 are apart.
+    domain.setBound(20, 1.0, 1.0);
+    for (std::uint64_t salt = 0; salt < 30; ++salt) {
+        CAPTURE(salt);
+        const auto linked = linkedIntegerColumns(lp, domain, 10, salt);
+        REQUIRE(linked.size() == 10);
+        const bool left = linked.front() < 20;
+        CHECK(std::ranges::all_of(linked, [&](Index j) { return j != 20 && (j < 20) == left; }));
+        // It goes on in the other part, and ends with every open one.
+        auto all = linkedIntegerColumns(lp, domain, 100, salt);
+        CHECK(std::ranges::equal(linked, std::span(all).first(10)));
+        std::ranges::sort(all);
+        CHECK(all.size() == 20);
+        CHECK(std::ranges::adjacent_find(all) == all.end());
+    }
+}
+
+TEST_CASE("Sub-MIP rows: it keeps the optimum", "[rootsubmip]") {
+    std::mt19937 rng(11781);
+    Int solved = 0;  // Sub-MIPs.
+    Int empty = 0;   // Those with nothing better than the incumbent.
+    for (Int k = 0; k < 200; ++k) {
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        if (k % 4 == 3) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        CAPTURE(k, optimum.value_or(kInf));
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setSubMipRinsEnabled(false);
+        solver.setSubMipRowsEnabled(true);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        if (!optimum) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+        REQUIRE(holds(lp, result.solution, 1e-6));
+        const auto& rows = solver.getSubMipRowsStats();
+        solved += rows.sub_mips;
+        empty += rows.sub_mips_infeasible;
+    }
+    CAPTURE(solved, empty);
+    CHECK(solved > 0);
+    CHECK(empty > 0);
+}
+
+/// Lot sizing: each item's demand in every period from its lots and its stock, a
+/// setup for each lot, and a capacity on the lots of a period.
+static LpProblem randomLotSizing(std::mt19937& rng, Index items, Index periods) {
+    LpProblem lp;
+    lp.num_cols = 3 * items * periods;  // Setup, lot and closing stock.
+    std::vector<Triplet> entries;
+    const auto addRow = [&](Real lower, Real upper) {
+        lp.row_lower.push_back(lower);
+        lp.row_upper.push_back(upper);
+        return lp.num_rows++;
+    };
+    const auto column = [&](Index item, Index period, Index kind) {
+        return 3 * (item * periods + period) + kind;
+    };
+    constexpr Real kLargest = 60.0;  // Lot, three periods of the mean demand.
+    for (Index i = 0; i < items; ++i) {
+        const Real setup = test::drawInt(rng, 100, 300);
+        for (Index t = 0; t < periods; ++t) {
+            lp.obj.insert(lp.obj.end(), {setup, 0.0, static_cast<Real>(test::drawInt(rng, 1, 4))});
+            lp.col_lower.insert(lp.col_lower.end(), 3, 0.0);
+            lp.col_upper.insert(lp.col_upper.end(), {1.0, kInf, kInf});
+            lp.col_type.insert(lp.col_type.end(),
+                               {VarType::Binary, VarType::Continuous, VarType::Continuous});
+            const Real demand = test::drawInt(rng, 0, 40);
+            const Index balance = addRow(demand, demand);
+            entries.push_back({balance, column(i, t, 1), 1.0});
+            entries.push_back({balance, column(i, t, 2), -1.0});
+            if (t > 0) {
+                entries.push_back({balance, column(i, t - 1, 2), 1.0});
+            }
+            const Index link = addRow(-kInf, 0.0);
+            entries.push_back({link, column(i, t, 1), 1.0});
+            entries.push_back({link, column(i, t, 0), -kLargest});
+        }
+    }
+    for (Index t = 0; t < periods; ++t) {
+        const Index capacity = addRow(-kInf, 26.0 * items);
+        for (Index i = 0; i < items; ++i) {
+            entries.push_back({capacity, column(i, t, 1), 1.0});
+            entries.push_back({capacity, column(i, t, 0), 5.0});
+        }
+    }
+    // The first periods' demand can be more than the capacity: buy it at a price.
+    for (Index i = 0; i < items; ++i) {
+        lp.obj.push_back(1000.0);
+        lp.col_lower.push_back(0.0);
+        lp.col_upper.push_back(kInf);
+        lp.col_type.push_back(VarType::Continuous);
+        entries.push_back({2 * i * periods, lp.num_cols++, 1.0});
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+    return lp;
+}
+
+TEST_CASE("Sub-MIP rows: it finds better points", "[rootsubmip]") {
+    std::mt19937 rng(11783);
+    Int improved = 0;
+    for (Int k = 0; k < 6; ++k) {
+        const LpProblem lp = randomLotSizing(rng, 6, 12);
+        CAPTURE(k);
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setSubMipRinsEnabled(false);
+        solver.setSubMipRowsEnabled(true);
+        solver.setNodeLimit(500);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        REQUIRE_FALSE(result.solution.empty());
+        REQUIRE(holds(lp, result.solution, 1e-6));
+        improved += solver.getSubMipRowsStats().incumbents;
+    }
+    CHECK(improved > 0);
+}
+
+TEST_CASE("Sub-MIP rows: off by default, without the root sub-MIPs and on several threads",
+          "[rootsubmip]") {
+    CHECK_FALSE(MipSolver{}.getSubMipRowsEnabled());
+    std::mt19937 rng(11782);
+    const LpProblem lp = randomKnapsacks(rng, 30, 5);
+    const auto ran = [&](bool rows, bool root_submips, Int threads) {
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setSubMipRowsEnabled(rows);
+        solver.setRootSubMipsEnabled(root_submips);
+        solver.setNumThreads(threads);
+        solver.load(lp);
+        CHECK(solver.solve().status == Status::Optimal);
+        return solver.getSubMipRowsStats().ran;
+    };
+    CHECK(ran(true, true, 1));
+    CHECK_FALSE(ran(false, true, 1));
+    CHECK_FALSE(ran(true, false, 1));
+#ifdef MIPX_HAS_TBB  // Without it, the serial tree runs at any number of threads.
+    CHECK_FALSE(ran(true, true, 2));
+#endif
+}
+
 TEST_CASE("Sub-MIP RINS: its limit tells the tree's LP iterations from the heuristics'",
           "[rootsubmip]") {
     std::mt19937 rng(8703);

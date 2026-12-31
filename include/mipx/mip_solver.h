@@ -612,6 +612,12 @@ public:
     /// whether a call starts, as in HiGHS.
     void setSubMipRinsIterationLimit(bool enabled) { submip_rins_iteration_limit_ = enabled; }
     [[nodiscard]] bool getSubMipRinsIterationLimit() const { return submip_rins_iteration_limit_; }
+    /// Run a second kind of sub-MIP at the nodes of the solve's own serial tree:
+    /// free the integer columns nearest to a drawn one over the rows, fix the others
+    /// at the incumbent, with no LP before the sub-MIP. Under RINS's LP iteration
+    /// limit, which counts both. Off with setRootSubMipsEnabled(false).
+    void setSubMipRowsEnabled(bool enabled) { submip_rows_enabled_ = enabled; }
+    [[nodiscard]] bool getSubMipRowsEnabled() const { return submip_rows_enabled_; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
     /// itself (#881). Zero is no limit. The default is HiGHS's 12. HiGHS also has
     /// it for the sub-MIPs nested in those, where it cost turia its incumbent.
@@ -1323,6 +1329,8 @@ public:
     /// What RINS's LP iteration limit read as the serial tree ended; the
     /// defaults when RINS was off or there was no tree.
     const TreeHeuristicEffort& getSubMipRinsEffort() const { return submip_rins_effort_; }
+    /// Summed over the sub-MIPs of setSubMipRowsEnabled; fixing_rate is the last one's.
+    const MipRootSubMipStats& getSubMipRowsStats() const { return submip_rows_stats_; }
     /// The setRootSubMipLevel of the deepest root sub-MIP solved, 0 for none.
     Int getDeepestRootSubMipLevel() const { return root_submip_history_.deepest_level; }
     /// In a solve nested in a root sub-MIP (setRootSubMipLevel), the nodes of
@@ -2004,6 +2012,19 @@ private:
                        Int total_lp_iterations, const std::function<bool(Int)>& allowed,
                        Real charge_limit, SolutionPool& solutions, Real& incumbent,
                        std::vector<Real>& best_solution);
+    /// The schedule of setSubMipRowsEnabled's sub-MIPs in one tree.
+    struct RowSubMips {
+        std::optional<Int> last_node;
+        Real free_share = 0.4;  // Of the unfixed integer columns, to leave free.
+    };
+    /// Whether the next one is due at a node taken from the queue.
+    [[nodiscard]] bool subMipRowsDue(const RowSubMips& rows, Int nodes_explored) const;
+    /// Solve one, and set the size of the next by what it gave.
+    /// Adds to `total_lp_iterations` and `total_work`. True if it moved the
+    /// incumbent.
+    bool runSubMipRows(RowSubMips& rows, Int nodes_explored, Int& total_lp_iterations,
+                       double& total_work, SolutionPool& solutions, Real& incumbent,
+                       std::vector<Real>& best_solution, const std::function<double()>& elapsed);
     /// What setLpIterationLimit leaves once this run has used
     /// `total_lp_iterations`: 0 when it is used up, kInf without a limit.
     [[nodiscard]] Real lpIterationsLeft(Int total_lp_iterations) const;
@@ -2326,6 +2347,7 @@ private:
     bool submip_rins_own_allowance_ = false;
     // Off: with the own allowance, fresh models' gaps moved by noise only (#971).
     bool submip_rins_iteration_limit_ = false;
+    bool submip_rows_enabled_ = false;
     Int stall_node_limit_ = 0;
     std::optional<Int> lp_iteration_limit_;
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
@@ -2586,6 +2608,7 @@ private:
     MipRootSubMipStats& submip_rins_stats_;
     MipRootSubMipStats& last_submip_rins_stats_;
     TreeHeuristicEffort& submip_rins_effort_;
+    MipRootSubMipStats& submip_rows_stats_;
     /// Over one solve(), its root restarts included: HiGHS's heuristic LP
     /// iterations and the fixing rates of its sub-MIPs, by outcome.
     struct RootSubMipHistory {

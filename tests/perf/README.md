@@ -635,7 +635,9 @@ An arm takes about an hour of one thread for each part, at 120 s a model.
 
 Read by: the screen that chose the set, mipx against HiGHS (#1173), and
 #1179 (root cutoff probing that keeps continuous bounds), on the models it changes of
-`jobshop`, `landing`, `lotsize` and `netdesign`.
+`jobshop`, `landing`, `lotsize` and `netdesign`. For #1178 (sub-MIPs), the logs
+of that screen were read on data-364, data-367, data-375, data-469, datam-560,
+datam-561 and datam-712 of `lotsize`, before the change was written.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.

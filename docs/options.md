@@ -322,6 +322,9 @@ Primal heuristics (MIP):
                                           --submip-rins (default off)
   --[no-]submip-rins-iteration-limit      End a RINS sub-MIP once it has used up that limit (default
                                           off)
+  --[no-]submip-rows                      Sub-MIPs at the nodes of a tree on one thread that free
+                                          integer columns linked by rows and fix the others at the
+                                          incumbent. Off with --no-root-submip (default off)
   --submip-stall-nodes N                  End a sub-MIP after this many nodes without a better
                                           estimate. 0 is no limit (default 12)
   --submip-plunge-depth N                 Nodes to dive after a branching in the sub-MIPs, with or

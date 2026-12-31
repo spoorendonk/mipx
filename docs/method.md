@@ -526,8 +526,9 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | `--root-lp-rounding-iterations` | 10000 | LP iterations; 0 for none |
 | `--root-heur-max-int-inf` | 12 | fractional columns |
 | `--root-heur-max-int-vars` | 96 | integer columns |
-| `--root-submip` | on | on, off; off also turns off `--submip-rins` |
+| `--root-submip` | on | on, off; off also turns off `--submip-rins` and `--submip-rows` |
 | `--submip-rins` | on | on, off |
+| `--submip-rows` | off | on, off; on also runs, in a tree on one thread, sub-MIPs that leave integer columns linked by rows free and fix the others at $x^*$ |
 | `--submip-defaults-share` | 0.01 | share of the work so far that a sub-MIP's root cuts may use; 0 gives sub-MIPs a plain cut loop, fewer reductions and a simpler branching rule |
 | `--submip-stall-nodes` | 12 | nodes in a row without a better estimate; 0 for no limit |
 | `--seed` | 1 | seed of the heuristics |

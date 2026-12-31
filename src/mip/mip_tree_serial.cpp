@@ -69,28 +69,6 @@ Int selectDiveChild(const std::vector<BnbNode>& children, std::span<const Real> 
     return primals[var] >= root_primals[var] - kTie ? 1 : 0;
 }
 
-/// Add one run's counts to the total; the fixing rate is the last run's.
-static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& run) {
-    total.ran = total.ran || run.ran;
-    total.tree_calls += run.tree_calls;
-    total.skipped_no_point += run.skipped_no_point;
-    total.dive_nodes += run.dive_nodes;
-    total.backtracks += run.backtracks;
-    total.sub_mips += run.sub_mips;
-    total.sub_mip_nodes += run.sub_mip_nodes;
-    total.sub_mips_infeasible += run.sub_mips_infeasible;
-    total.sub_mip_plunge_nodes += run.sub_mip_plunge_nodes;
-    total.sub_mips_stalled += run.sub_mips_stalled;
-    total.sub_mips_lp_limited += run.sub_mips_lp_limited;
-    total.dive_lps_resolved += run.dive_lps_resolved;
-    total.root_lps_resolved += run.root_lps_resolved;
-    total.fixing_rate = run.fixing_rate;
-    total.incumbents += run.incumbents;
-    total.lp_iterations += run.lp_iterations;
-    total.work_units += run.work_units;
-    total.stopped_at_lp_allowance = total.stopped_at_lp_allowance || run.stopped_at_lp_allowance;
-}
-
 }  // namespace
 
 bool MipSolver::wantSerialBranchScores() const {
@@ -203,6 +181,9 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     root_submip_history_.root_lp_iterations = root_submip_history_.lp_iterations;
     Int tree_node_lp_iters = 0;
     Int tree_leaves = 0;
+    const bool submip_rows = submip_rows_enabled_ && root_submips_enabled_ &&
+                             root_submip_level_ == 0 && subMipHeuristicsHandleModel();
+    RowSubMips row_submips;
     std::optional<Int> last_submip_rins_node;
     Int submip_rins_failures = 0;  // Calls in a row without an incumbent.
     Int nodes_since_incumbent = 0;
@@ -605,19 +586,21 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
 
         // HiGHS's RINS (#870), at nodes taken from the queue, not in a plunge.
         tree_leaves += children.empty() ? 1 : 0;
+        const auto submip_effort = [&](Int new_iterations) {
+            Real open_weight = queue.openWeight();
+            for (const auto& child : children) {
+                open_weight += std::ldexp(1.0, -child.depth);
+            }
+            return subMipRinsEffort(total_lp_iters + new_iterations, tree_node_lp_iters,
+                                    tree_leaves, nodes_explored, open_weight);
+        };
         const bool submip_rins_due =
             !last_submip_rins_node ||
             nodes_explored - *last_submip_rins_node >= subMipRinsSpacing(submip_rins_failures);
         if (submip_rins && submip_rins_due && branched && node_scratch.from_queue &&
             incumbent < kInf && timeLeft() > 0.0) {
-            Real open_weight = queue.openWeight();
-            for (const auto& child : children) {
-                open_weight += std::ldexp(1.0, -child.depth);
-            }
             const auto allowed = [&](Int rins_iterations) {
-                return treeHeuristicAllowed(subMipRinsEffort(total_lp_iters + rins_iterations,
-                                                             tree_node_lp_iters, tree_leaves,
-                                                             nodes_explored, open_weight));
+                return treeHeuristicAllowed(submip_effort(rins_iterations));
             };
             const bool has_room = allowed(0);
             if (has_room && best_solution.empty() && restart_guide_.empty()) {
@@ -631,8 +614,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 const Real before = incumbent;
                 Real charge_limit = kInf;
                 if (submip_rins_iteration_limit_ && root_submip_level_ == 0) {
-                    const auto effort = subMipRinsEffort(total_lp_iters, tree_node_lp_iters,
-                                                         tree_leaves, nodes_explored, open_weight);
+                    const auto effort = submip_effort(0);
                     charge_limit = std::max(kSubMipRinsCallFloor,
                                             treeHeuristicLimit(effort) - effort.heuristic);
                 }
@@ -668,6 +650,15 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                     improved_this_node = true;
                 }
             }
+        }
+        if (submip_rows && branched && node_scratch.from_queue && incumbent < kInf &&
+            subMipRowsDue(row_submips, nodes_explored) && timeLeft() > 0.0 &&
+            treeHeuristicAllowed(submip_effort(0)) &&
+            runSubMipRows(row_submips, nodes_explored, total_lp_iters, total_work, solution_pool,
+                          incumbent, best_solution, elapsed)) {
+            recordIncumbent();
+            nodes_since_incumbent = 0;
+            improved_this_node = true;
         }
 
         if (verbose_) {
