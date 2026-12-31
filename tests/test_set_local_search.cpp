@@ -195,3 +195,23 @@ TEST_CASE("MipSolver: the set search before the root LP", "[mip][heuristics][set
         }
     }
 }
+
+TEST_CASE("MipSolver: the set search's work follows the model's size",
+          "[mip][heuristics][set-search]") {
+    const LpProblem lp = randomModel(7, 14, 3, 8, 0);
+    const auto work = [&](bool on, Int millions) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setPreRootSetSearchEnabled(on);
+        solver.setPreRootSetSearchWork(millions);
+        solver.load(lp);
+        return solver.solve().work_units;
+    };
+    const double most = 30000e-6 * static_cast<double>(lp.matrix.numNonzeros());
+    REQUIRE(most < 5.0);
+    const double without = work(false, 50);
+    CHECK(work(true, 50) > without + 0.9 * most);
+    CHECK(work(true, 50) < without + 1.5 * most);
+    CHECK(work(true, 1) < without + 1.5);  // The limit asked for, where it is the smaller.
+}

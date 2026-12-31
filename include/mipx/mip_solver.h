@@ -1156,7 +1156,7 @@ public:
     void setPreRootSetSearchEnabled(bool enabled) { pre_root_set_search_enabled_ = enabled; }
     [[nodiscard]] bool getPreRootSetSearchEnabled() const { return pre_root_set_search_enabled_; }
     /// Its work limit, in millions of matrix nonzeros visited (at least 1). It also stops
-    /// after a tenth of the time left.
+    /// at 30000 visits for each nonzero of the matrix, and after a tenth of the time left.
     void setPreRootSetSearchWork(Int millions) {
         pre_root_set_search_work_ = std::max<Int>(1, millions);
     }
@@ -2873,7 +2873,7 @@ private:
     Int pre_root_local_mip_work_ = 400;
     bool pre_root_local_mip_improve_ = false;
     bool pre_root_set_search_enabled_ = false;
-    Int pre_root_set_search_work_ = 4000;
+    Int pre_root_set_search_work_ = 300;
     bool gpu_improve_enabled_ = false;
     bool gpu_improve_lp_points_enabled_ = true;
     bool gpu_improve_repeatable_ = false;

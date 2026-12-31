@@ -9526,9 +9526,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         !discrete_vars.empty() && !problem_.hasNativeSos() && timeLeft() > 0.0 &&
         heuristic_detail::setLocalSearchApplies(problem_, symmetry_cuts_added)) {
         const auto now = Deadline::Clock::now();
+        // So that a tiny model does not take the whole limit. Both limits are from #1147.
+        constexpr std::uint64_t kVisitsPerNonzero = 30000;
+        const auto limit =
+            std::min(static_cast<std::uint64_t>(pre_root_set_search_work_) * 1000000,
+                     kVisitsPerNonzero * static_cast<std::uint64_t>(problem_.matrix.numNonzeros()));
         auto search = heuristic_detail::runSetLocalSearch(
-            problem_, Deadline::after(0.1 * timeLeft(now), now),
-            static_cast<std::uint64_t>(pre_root_set_search_work_) * 1000000, incumbent);
+            problem_, Deadline::after(0.1 * timeLeft(now), now), limit, incumbent);
         const bool accepted =
             search.solution &&
             acceptPreRootPoint(*search.solution, "pre_root_set_search", search.work);

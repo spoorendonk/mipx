@@ -280,7 +280,8 @@ Primal heuristics (MIP):
                                           before the root LP, for a first point or a better one
                                           (default off)
   --pre-root-set-search-work N            Its work limit, in millions of nonzeros visited, and at
-                                          most a tenth of the time left (default 4000)
+                                          most 30000 visits a nonzero and a tenth of the time left
+                                          (default 300)
   --[no-]gpu-improve                      Search for better points on the GPU beside the solve, from
                                           its first point on. Needs a build with Metal; runs do not
                                           repeat exactly without --gpu-improve-repeatable (default

@@ -541,8 +541,8 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              "first point or a better one",
              onOff(s.getPreRootSetSearchEnabled())},
             {"--pre-root-set-search-work", "N",
-             "Its work limit, in millions of nonzeros visited, and at most a tenth of the time "
-             "left",
+             "Its work limit, in millions of nonzeros visited, and at most 30000 visits a nonzero "
+             "and a tenth of the time left",
              number(s.getPreRootSetSearchWork())},
             {"--[no-]gpu-improve", "",
              "Search for better points on the GPU beside the solve, from its first point on. Needs "

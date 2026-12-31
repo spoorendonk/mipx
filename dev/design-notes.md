@@ -101,6 +101,13 @@ turn on.
   irp takes 2.1 times as long on all four copies. The time ratio, 0.990 with a
   standard error of 26 %, says little. Sub-MIPs were measured without the rule,
   so `loadSubMip()` turns it off.
+- **The set search's work limits are a judgement** (#1147,
+  `--pre-root-set-search-work`): 300 million visits, and 30,000 a nonzero. The
+  rule written before the smoke asked for 90 % of what the search finds in 60 s
+  at no more than 2 % of the time of the quickly solved models, and no setting
+  has both. This one takes 0.6 s on the mean and keeps 41 %; 10,000 million
+  visits keep 92 % and take 20 s. Dense models lose most: splice1k1 gets no
+  better point from it, and needs a much higher limit.
 - **Sub-MIPs have a whole solve's defaults** (#1094,
   `--submip-defaults-share 0.01`), all but the tableau cuts, #1108's four, a
   clique table above 2000 binaries, the root restart, the cut LPs' cost
