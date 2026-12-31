@@ -1000,19 +1000,21 @@ public:
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
     /// each, and its own deadlines. The search starts from
-    /// DualSimplexOptions::mip(): an LP's defaults solved 52 against
-    /// 50 of #869's 60 panel runs, but 36 against 41 of 80 on held-out models,
-    /// at 1.15 times the node LP time per iteration (#887). In a later
-    /// panel run, mip() plus only lu_forrest_tomlin and lu_singleton_prepass
-    /// took 0.84 times mip()'s node LP time per iteration, but solved 51 of 60
-    /// against its 54 (#954).
+    /// DualSimplexOptions::mip(), an LP's defaults but for the steepest edge
+    /// fields.
     /// A model loaded with no integers and no native SOS sets is solved on
     /// DualSimplexOptions{} unless this is called.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
-    /// after a barrier or PDLP root, which stays on DualSimplexOptions::mip().
-    /// final_primal_tolerance (#695) applies to a model without integers or SOS
-    /// sets only: the search prunes on an Infeasible, and presolve's and the
-    /// cuts' rounding can be all of an infeasibility under 1e-7.
+    /// after a barrier root: it starts from DualSimplexOptions::mip() and sets
+    /// its own scaling and refactorization window. On a MIP, the clean-up after
+    /// a PDLP root runs on them with warm_box_phase1 and
+    /// lu_work_refactor_ratio off; a model without integers keeps them as set.
+    /// final_primal_tolerance and final_dual_tolerance apply to a model without
+    /// integers or SOS sets only: the search prunes on an Infeasible, and
+    /// presolve's and the cuts' rounding can be all of an infeasibility under
+    /// 1e-7.
+    // #695 has the primal tolerance, #1145 the defaults and what replaced
+    // those of #887 and #954.
     void setLpOptions(const DualSimplexOptions& options) {
         lp_options_ = options;
         lp_options_set_ = true;
@@ -2851,12 +2853,13 @@ private:
     // The loaded model is a plain LP (set by load(), before presolve).
     bool loaded_lp_ = false;
     // lp_options_, or an LP's defaults when the caller set none. Without the
-    // final primal tolerance on a MIP (setLpOptions()).
+    // final tolerances on a MIP (setLpOptions()).
     [[nodiscard]] DualSimplexOptions lpOptions() const {
         if (loaded_lp_) {
             return lp_options_set_ ? lp_options_ : DualSimplexOptions{};
         }
         DualSimplexOptions options = lp_options_;
+        options.final_dual_tolerance = 0.0;
         options.final_primal_tolerance = 0.0;
         return options;
     }

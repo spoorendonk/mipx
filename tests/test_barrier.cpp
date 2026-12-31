@@ -1,3 +1,4 @@
+#include "lp/lp_crossover.h"
 #include "lp/newton_solver.h"
 #include "mipx/barrier.h"
 #include "mipx/dual_simplex.h"
@@ -1389,6 +1390,28 @@ TEST_CASE("BarrierSolver crossover: dependent interior columns leave room for a 
     REQUIRE(basis.size() == 4);
     CHECK(std::count(basis.begin(), basis.begin() + 2, BasisStatus::Basic) == 1);
     CHECK(std::count(basis.begin() + 2, basis.end(), BasisStatus::Basic) == 1);
+}
+
+TEST_CASE("Crossover clean-up: a MIP's root keeps no final tolerance",
+          "[barrier][pdlp][crossover][final_dual_tol]") {
+    // The search prunes on this simplex's verdict, so it runs at the same
+    // tolerances as MipSolver's own LPs (#1145). An LP's keeps the dual one.
+    const DualSimplexOptions mip = crossoverCleanupOptions(true);
+    CHECK(mip.final_dual_tolerance == 0.0);
+    CHECK(mip.final_primal_tolerance == 0.0);
+    CHECK_FALSE(mip.auto_dse_each_solve);
+    const DualSimplexOptions lp = crossoverCleanupOptions(false);
+    CHECK(lp.final_dual_tolerance == DualSimplexOptions{}.final_dual_tolerance);
+    CHECK(lp.final_dual_tolerance > 0.0);
+    CHECK(lp.final_primal_tolerance == 0.0);
+    CHECK(lp.auto_dse_each_solve);
+    // What it sets itself, on both.
+    for (const DualSimplexOptions& o : {mip, lp}) {
+        CHECK(o.scaling_strategy == ScalingStrategy::Auto);
+        CHECK_FALSE(o.scaling_round_pow2);
+        CHECK_FALSE(o.warm_box_phase1);
+        CHECK(o.lu_work_refactor_ratio == 0.0);
+    }
 }
 
 TEST_CASE("BarrierSolver crossover disabled: getBasis returns empty", "[barrier][crossover]") {

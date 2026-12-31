@@ -10745,7 +10745,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             if (!candidate) {
                 return rootTimeLimitResult();
             }
+            // On a MIP without the warm box pass and the work trigger, as the
+            // other clean-ups (crossoverCleanupOptions() has why). The scaling
+            // stays the search's: load() has set it.
+            const DualSimplexOptions search_options = lp.getOptions();
+            if (!loaded_lp_) {
+                DualSimplexOptions options = search_options;
+                options.warm_box_phase1 = false;
+                options.lu_work_refactor_ratio = 0.0;
+                lp.setOptions(options);
+            }
             sync = solveCrossoverBasis(lp, *candidate);
+            lp.setOptions(search_options);
             if (sync.status == Status::Optimal) {
                 const auto starts = lp.basisStartStats();
                 lp_stats_.root_pdlp_crossover = !starts.cold_start && !starts.singular_recovery;

@@ -10,6 +10,7 @@ namespace mipx {
 
 class Deadline;
 class DualSimplexSolver;
+struct DualSimplexOptions;
 
 struct CrossoverBound {
     BasisStatus status;
@@ -40,6 +41,11 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
     const LpProblem& lp, const SparseMatrix& matrix, std::span<const Real> primal,
     std::span<const Real> row_prices, std::vector<BasisStatus> basis, const Deadline& deadline,
     CrossoverPushStats& stats);
+
+// The options of the simplex that cleans up after a barrier or PDLP solve, and
+// of the barrier's cold one, but for the deadline and the stop flag. `mip` is
+// for the root LP of a MIP.
+DualSimplexOptions crossoverCleanupOptions(bool mip);
 
 // Clean up the candidate in an already loaded simplex solver, leaving the
 // factorization and solution available to callers that need to reoptimize.

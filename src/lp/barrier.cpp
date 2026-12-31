@@ -2884,24 +2884,8 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     crossover_stats_.attempted = true;
     DualSimplexSolver ds;
 
-    DualSimplexOptions ds_opts =
-        options_.mip_simplex ? DualSimplexOptions::mip() : DualSimplexOptions{};
-    // The warm box pass, on by default since #774, was measured on LP
-    // sequences, not on a crossover basis: the clean-up keeps its warm path.
-    // Likewise power-of-two Ruiz scaling, the default since #786, measured on
-    // dual simplex solves only: the clean-up keeps Auto, unrounded. And the
-    // final primal tolerance (#695): an Infeasible of it on a presolved LP is
-    // for the caller to check, which a barrier's caller is not told of. The
-    // refactor window is the 300 updates without the work trigger: the longer
-    // one of #839 pivots a different path from a crossover basis, which cost
-    // 11% over a Netlib panel (d6cube 3329 -> 9479 iterations).
-    ds_opts.warm_box_phase1 = false;
-    ds_opts.lu_work_refactor_ratio = 0.0;
-    ds_opts.final_primal_tolerance = 0.0;
-    ds_opts.scaling_strategy = ScalingStrategy::Auto;
-    ds_opts.scaling_round_pow2 = false;
+    DualSimplexOptions ds_opts = crossoverCleanupOptions(options_.mip_simplex);
     ds_opts.stop_flag = options_.stop_flag;
-    ds_opts.enable_scaling = true;
     ds_opts.deadline = deadline_;
     ds.setOptions(ds_opts);
     if (!ds.loadUntil(original_, deadline)) {
@@ -2926,12 +2910,7 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     // 3 * (m + n) iterations: generous for a fresh LP, and a bound on its
     // runtime in a MIP node's context.
     const auto solveCold = [&](DualSimplexSolver& cold) -> LpResult {
-        DualSimplexOptions cold_opts =
-            options_.mip_simplex ? DualSimplexOptions::mip() : DualSimplexOptions{};
-        cold_opts.final_primal_tolerance = 0.0;
-        cold_opts.lu_work_refactor_ratio = 0.0;  // as the clean-up's (#839)
-        cold_opts.scaling_strategy = ScalingStrategy::Auto;
-        cold_opts.scaling_round_pow2 = false;
+        DualSimplexOptions cold_opts = crossoverCleanupOptions(options_.mip_simplex);
         cold_opts.stop_flag = options_.stop_flag;
         cold_opts.deadline = deadline_;
         cold.setOptions(cold_opts);

@@ -192,9 +192,9 @@ struct DualSimplexOptions {
     // only. On by default (#774): with
     // warm_exact_dse_init it took the CommaLAB replays (#471) from 78.5 s to
     // 55.8 s in a paired, interleaved smoke, best or tied on all seven
-    // sequences (#774 has the table). Off in mip(), which a MIP's LPs start
-    // from, and in the crossover clean-ups (barrier, PDLP, mipx-solve's
-    // folded LPs): that smoke measured neither.
+    // sequences (#774 has the table). Off in the crossover clean-ups
+    // (barrier, PDLP, mipx-solve's folded LPs), which that smoke did not
+    // measure, but for MipSolver's PDLP root on a model without integers.
     bool warm_box_phase1 = true;
     // Exact DSE weights (up to m BTRANs, any m) at a warm start after the rows or
     // columns changed (#774). HiGHS clears its weights at every such edit and
@@ -287,14 +287,13 @@ struct DualSimplexOptions {
     bool lu_singleton_prepass = true;
     // Peel its row singletons before its column singletons
     // (SparseLU::setRowSingletonsFirst, #852): shorter Forrest-Tomlin row etas.
-    // On by default; off under mip().
+    // On by default.
     bool lu_row_singletons_first = true;
     // A basis that factors singular goes back to the basis of the last
     // factorization that succeeded, and the LU takes half the updates it had
     // until the next one succeeds, as HiGHS's HEkk::getNonsingularInverse
     // does (#860). Off: a crash basis, which starts the pass over; it stays
-    // the fallback. On by default (#860); off under mip(), so a MIP's
-    // dual simplex keeps the crash basis.
+    // the fallback. On by default (#860).
     bool singular_backtrack = true;
     // The factorization's pivot search on bases of dimension 500 and up is
     // HiGHS's thresholded row and column search, other pivots
@@ -342,9 +341,8 @@ struct DualSimplexOptions {
     bool enable_scaling = true;
     // Ruiz with power-of-two factors by default (#786: faster on Netlib and a
     // MIPLIB root sample, with every answer correct). Auto picks by
-    // coefficient range, as before #786; mip() keeps it, unrounded, for a
-    // MIP's search. Equilibration stays opt-in: newly wrong verdicts
-    // on #609's random sweeps.
+    // coefficient range, as before #786. Equilibration stays opt-in: newly
+    // wrong verdicts on #609's random sweeps.
     /// The scaling of the LP.
     ScalingStrategy scaling_strategy = ScalingStrategy::Ruiz;
     // Round every row and column factor to the nearest power of two (#780),
@@ -355,7 +353,7 @@ struct DualSimplexOptions {
     // already are powers of two. On by default since #786, whatever the
     // strategy: setting only scaling_strategy (Auto, say) keeps the rounding,
     // a pairing #786 did not time. The default before #786 is Auto with this
-    // off, as mip() has it.
+    // off.
     bool scaling_round_pow2 = true;
     Int scaling_max_passes = 10;
     // Pow2Equilibration's cap: every factor lies in [2^-s, 2^s] (HiGHS's
@@ -513,8 +511,7 @@ struct DualSimplexOptions {
     // Stall-triggered primal bound perturbation (deterministic): after
     // bound_perturbation_stall_pivots degenerate pivots in a row every box
     // shrinks to (lb + eps, ub - eps) until a non-degenerate pivot. Off by
-    // default since #843, on in mip(), which a MIP's search starts from. A
-    // primal phase's degenerate basics sit on their bounds, so shrinking the
+    // default since #843. A primal phase's degenerate basics sit on their bounds, so shrinking the
     // box makes them infeasible and sends the solve back to the dual phase:
     // on satellites2-40's root LP with presolve's aggregator about 9800 rows
     // at once, and the objective from -29.9997, the optimum being -30, to
@@ -554,7 +551,7 @@ struct DualSimplexOptions {
     Int bound_perturbation_cleanup_iter_limit = 500;
 
     // A tighter dual tolerance at the final clean-up (#608). 1e-9 by default
-    // since #685 (0, as in mip(), turns it off); it takes effect when
+    // since #685 (0, as MipSolver sets it, turns it off); it takes effect when
     // positive and below the dual feasibility tolerance (1e-7). Without it,
     // reduced costs left just under 1e-7 summed to 2.96e-6 of supportcase42's
     // root LP objective (relative), against 6.7e-9 at 1e-9.
@@ -588,7 +585,7 @@ struct DualSimplexOptions {
     Int final_dual_tolerance_iter_limit = 500;
 
     // A tighter primal tolerance at the final clean-up (#695), the primal
-    // side of final_dual_tolerance: 0 (as in mip()) turns it off, and it
+    // side of final_dual_tolerance: 0 (as MipSolver sets it) turns it off, and it
     // takes effect when positive and below the primal feasibility tolerance
     // (1e-7). A pass that would stop Optimal, final_dual_tolerance applied,
     // and whose fresh basic values miss a bound by more than this (and by
@@ -725,8 +722,6 @@ struct DualSimplexOptions {
     // recordings (#471) with #774's and #775's defaults, a paired,
     // interleaved smoke took the seven sequences from 37.1 s to 36.3 s
     // (geomean 0.944), fewer iterations on six of them and +1.4% on grid9.
-    // Off in mip(), which a MIP's LPs start from: its cut loop removes rows,
-    // and that path was not measured.
     bool keep_basis_on_row_removal = true;
 
     // removeCols keeps the basis by swapping each deleted basic column for a
@@ -741,9 +736,7 @@ struct DualSimplexOptions {
     // passes the floor. On by default (#785): on those recordings it takes
     // the repairs' added infeasibilities to 0, and a paired, interleaved
     // smoke took the seven sequences from 348.6k iterations to 330.8k
-    // (grid9 -12%, at most +1.1% on three) and 45.7 s to 42.6 s. Off in
-    // mip(), which a MIP's LPs start from: its column removals were not
-    // measured.
+    // (grid9 -12%, at most +1.1% on three) and 45.7 s to 42.6 s.
     bool column_removal_dual_ratio = true;
 
     // Hold a warm Optimal whose point holds in the model's units
@@ -778,9 +771,11 @@ struct DualSimplexOptions {
         return cost_perturbation_logical_jitter.value_or(pricing == PricingStrategy::SteepestEdge);
     }
 
-    /// What MipSolver's LPs start from: an LP's defaults but for the fields
-    /// it sets, which are not better on a search's many short solves, or were
-    /// not measured there (#887, #954, #1063).
+    /// What MipSolver's LPs start from: an LP's defaults but for the steepest
+    /// edge fields it sets. They save iterations on node LPs too, but each one
+    /// then costs more than that saves, and no length of the solves tells node
+    /// LPs from an LP sequence, which needs them (#1154). MipSolver turns the
+    /// two final tolerances off itself.
     [[nodiscard]] static DualSimplexOptions mip();
 };
 
@@ -789,32 +784,8 @@ inline DualSimplexOptions DualSimplexOptions::mip() {
     o.dse_fallback_rule = DseFallbackRule::Cost;
     o.retain_dse_weights = false;
     o.dse_exact_pivot_weight = false;
-    o.scaling_strategy = ScalingStrategy::Auto;
-    o.scaling_round_pow2 = false;
-    o.enable_primal_devex = false;
-    o.box_phase1 = false;
-    o.warm_box_phase1 = false;
     o.warm_exact_dse_init = false;
-    o.enable_bfrt = false;
-    o.enable_adaptive_bfrt = true;
-    o.bfrt_sparse_flip_update = false;
-    o.lu_forrest_tomlin = false;
-    o.lu_dense_switch_density = 0.0;
-    o.lu_singleton_prepass = false;
-    o.lu_row_singletons_first = false;
-    o.singular_backtrack = false;
-    o.lu_threshold_pivot_search = false;
-    o.lu_logical_first = false;
-    o.lu_work_refactor_ratio = 0.0;
-    o.lu_ltranspose_by_row = false;
-    o.lu_solve_drop_tolerance = 0.0;
-    o.enable_bound_perturbation = true;
-    o.row_price_nonbasic_only = false;
-    o.final_dual_tolerance = 0.0;
-    o.final_primal_tolerance = 0.0;
     o.auto_dse_each_solve = false;
-    o.keep_basis_on_row_removal = false;
-    o.column_removal_dual_ratio = false;
     return o;
 }
 

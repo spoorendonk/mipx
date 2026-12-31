@@ -176,8 +176,10 @@ struct BarrierOptions {
     // factorizations, as it does max_solve_seconds.
     const std::atomic<bool>* stop_flag = nullptr;
 
-    // The simplex that cleans up after it runs on the options of a MIP's LPs,
-    // DualSimplexOptions::mip(), as at a MIP's root.
+    // The simplex that cleans up after it starts from the options of a MIP's
+    // LPs, DualSimplexOptions::mip() without the final tolerances. Its scaling,
+    // warm start and refactorization window are the clean-up's own, as for an
+    // LP: crossoverCleanupOptions() in src/lp/lp_crossover.h.
     bool mip_simplex = false;
     // Opt-in cap on columns left out of the GPU normal-equations factor.
     // Among columns above the GPU density threshold, the densest go first.

@@ -91,42 +91,42 @@ over the nonbasic $j$ whose $\alpha_j$ has the sign that repairs row $p$.
 ```
 
 - **Pricing:** dual steepest edge, falling back to Devex ([Forrest and Goldfarb, 1992](https://doi.org/10.1007/BF01581089)) when its solves are much denser than the others or its weights drift; in a MIP's search, when it takes over 20% of the work or after 50 degenerate pivots in a row.
-- **Ratio test:** Harris's two passes with bound flips ([Maros, 2003](https://doi.org/10.1007/978-1-4615-0257-9)), translated from HiGHS ([Huangfu and Hall, 2018](https://doi.org/10.1007/s12532-017-0130-5)). In a MIP's search, flips are used only on LPs with at least 5000 columns and 4 columns per row, while over 128 rows are violated or progress has stalled.
+- **Ratio test:** Harris's two passes with bound flips ([Maros, 2003](https://doi.org/10.1007/978-1-4615-0257-9)), translated from HiGHS ([Huangfu and Hall, 2018](https://doi.org/10.1007/s12532-017-0130-5)).
 - **Perturbation:** $c_j$ moves by $(1 + u_j)(1 + |c_j|)\, 5 \cdot 10^{-7}\, C$ towards its dual feasible side, $u_j \in [0, 1)$ a fixed pseudorandom number and $C$ a damped $\max_j |c_j|$. A warm start is perturbed only after 128 zero dual steps in a row.
-- **A MIP's search** starts cold without the boxed LP: costs of the wrong sign are shifted to feasibility, and the primal simplex finishes once the shifts are off. An LP ends with a clean-up that holds $d$ and the bounds to $10^{-9}$; a MIP's LPs keep $10^{-7}$.
+- **Tolerances:** an LP ends with a clean-up that holds $d$ and the bounds to $10^{-9}$; a MIP's LPs keep $10^{-7}$.
 
 | Name | Default | Options |
 |---|---|---|
 | `--dual-pricing` | `auto` | `auto`, `dse`, `devex` |
 | `--dual-dse-fallback` | `highs`; `cost` for a MIP | `cost`, `highs` |
-| `--dual-scaling` | `ruiz`; `auto` for a MIP | `auto`, `equilibration`, `geomean`, `ruiz`, `pow2` |
-| `--dual-box-phase1` | on; off for a MIP | on, off |
-| `--dual-bfrt` | on; wide LPs only for a MIP | on, off |
+| `--dual-scaling` | `ruiz` | `auto`, `equilibration`, `geomean`, `ruiz`, `pow2` |
+| `--dual-box-phase1` | on | on, off |
+| `--dual-bfrt` | on | on, off |
 | `--dual-final-dual-tol` | 1e-09; 0 for a MIP | below 1e-7; 0 is off |
 | `--dual-final-primal-tol` | 1e-09; 0 for a MIP | below 1e-7; 0 is off |
 | `--lp-folding` | on (LP only) | on, off |
 | `--sifting` | off (LP only) | on |
 | `--dual-option` | none | `NAME=VALUE` |
 
-On a MIP, of the `--dual` options above only `--dual-option` takes effect; it sets a field of the solver's option struct by name.
+On a MIP, of the `--dual` options above only `--dual-option` takes effect; it sets a field of the solver's option struct by name. The two final tolerances stay off on a MIP all the same.
 
 ## Basis factorization
 
 $$ P B Q = L U, \qquad \text{pivot } (i, j) \text{ of least } (r_i - 1)(c_j - 1) \text{ with } |b_{ij}| \ge 0.1 \max_k |b_{kj}| $$
 
 with $r_i$ and $c_j$ the entries left in row $i$ and column $j$. When column
-$a_q$ enters at position $p$, an LP and a MIP's search update differently:
+$a_q$ enters at position $p$, $B$ is updated in one of two forms:
 
 $$
 \begin{aligned}
-\text{Forrest–Tomlin (LP):} \quad & U \gets R\,U', && U' = U \text{ with the spike of } a_q \text{ as column } p \\
-\text{product form (MIP):} \quad & B \gets B\,E, && E = I \text{ with } B^{-1} a_q \text{ as column } p
+\text{Forrest–Tomlin (default):} \quad & U \gets R\,U', && U' = U \text{ with the spike of } a_q \text{ as column } p \\
+\text{product form:} \quad & B \gets B\,E, && E = I \text{ with } B^{-1} a_q \text{ as column } p
 \end{aligned}
 $$
 
 ```{pcode}
 \begin{algorithm}
-\caption{Factorization (LP)}
+\caption{Factorization}
 \begin{algorithmic}
 \State pivot the unit columns of $B$, then row singletons, then column singletons
 \While{rows are left}
@@ -144,18 +144,16 @@ $$
 
 - **Small bases:** under 500 rows, the search reads only columns, at most 8 of each count, and stops after a count once its best pivot has $(r_i - 1)(c_j - 1)$ of at most 5% of the rows left, or 1.
 - **Updates:** [Forrest–Tomlin](https://doi.org/10.1007/BF01584548) stores the spike in $U$ and one row eta $R$; the product form stores the whole column $B^{-1} a_q$.
-- **When an LP refactorizes:** after at least 50 updates, once their work in the solves reaches 4 times that of a factorization; when they hold over twice the entries of the factors; or after 5000 updates.
-- **When a MIP's LP refactorizes:** after 75 updates below 2000 rows, else 150; on bases under 256 rows also when the updates hold over twice the entries of the factors.
-- **Either also refactorizes** on an entry above $10^{12}$ in $U$, and when the pivot computed by row and by column disagree. An LP goes back to the last basis that factorized when one turns out singular, a MIP's LP to the slack basis.
+- **Refactorization:** with Forrest–Tomlin, after at least 50 updates, once their work in the solves reaches 4 times that of a factorization; when they hold over twice the entries of the factors; or after 5000 updates. With the product form, after 75 updates below 2000 rows and 150 from there on; below 256 rows also when they hold over twice the entries of the factors. With both, also on an entry above $10^{12}$ in $U$, and when the pivot computed by row and by column disagree. When a basis turns out singular, the solve goes back to the last one that factorized.
 
 | Name | Default | Options |
 |---|---|---|
-| `--dual-lu-update` | `ft`; `pf` for a MIP | `pf`, `ft` |
+| `--dual-lu-update` | `ft` | `pf`, `ft` |
 | `--dual-lu-update-limit` | 0 (automatic) | updates |
 | `--dual-lu-work-refactor` | -1 (4 with `ft`, off with `pf`) | ratio; 0 is off |
-| `--dual-lu-dense-switch` | 0.7; off for a MIP | density; 0 is off |
-| `--dual-lu-prepass` | `on`; `off` for a MIP | `on`, `off` |
-| `--dual-lu-threshold-search` | `on`; `off` for a MIP | `on`, `off` |
+| `--dual-lu-dense-switch` | 0.7 | density; 0 is off |
+| `--dual-lu-prepass` | `on` | `on`, `off` |
+| `--dual-lu-threshold-search` | `on` | `on`, `off` |
 
 These options act on an LP; on a MIP, `--dual-option` sets the same fields.
 

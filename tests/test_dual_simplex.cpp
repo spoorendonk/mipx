@@ -2,6 +2,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
+#include "plain_dual_options.h"
 #include "portable_random.h"
 #include "test_paths.hpp"
 
@@ -276,8 +277,8 @@ TEST_CASE("DualSimplex: final primal tolerance repairs a bound missed within 1e-
         DualSimplexSolver::DegeneracyStats stats;
         std::vector<Real> x;
     };
-    const auto run = [&](std::optional<Real> final_tol, bool mip, Index copies, Real a,
-                         Real y_upper, std::optional<Int> budget) {
+    const auto run = [&](std::optional<Real> final_tol, Index copies, Real a, Real y_upper,
+                         std::optional<Int> budget) {
         LpProblem lp;
         std::vector<Triplet> entries;
         for (Index k = 0; k < copies; ++k) {
@@ -296,7 +297,7 @@ TEST_CASE("DualSimplex: final primal tolerance repairs a bound missed within 1e-
         lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
         DualSimplexSolver solver;
         solver.setVerbose(false);
-        DualSimplexOptions options = mip ? DualSimplexOptions::mip() : DualSimplexOptions{};
+        DualSimplexOptions options;
         options.enable_scaling = false;
         options.enable_cost_perturbation = false;
         if (final_tol) {
@@ -319,23 +320,16 @@ TEST_CASE("DualSimplex: final primal tolerance repairs a bound missed within 1e-
 
     SECTION("off: Optimal at the warm basis") {
         for (const Real tol : {0.0, 1e-7, 1e-6}) {
-            const Run r = run(tol, false, 1, 1.0, 1.0, std::nullopt);
+            const Run r = run(tol, 1, 1.0, 1.0, std::nullopt);
             REQUIRE(r.result.status == Status::Optimal);
             CHECK(r.result.objective == 1.0);
             CHECK(r.stats.final_primal_pricings == 0);
         }
     }
-    SECTION("mip(): off") {
-        CHECK(DualSimplexOptions::mip().final_primal_tolerance == 0.0);
-        const Run r = run(std::nullopt, true, 1, 1.0, 1.0, std::nullopt);
-        REQUIRE(r.result.status == Status::Optimal);
-        CHECK(r.result.objective == 1.0);
-        CHECK(r.stats.final_primal_pricings == 0);
-    }
     SECTION("on: y enters, at 1e-9 and by default") {
         CHECK(DualSimplexOptions{}.final_primal_tolerance == 1e-9);
         const auto tol = GENERATE(std::optional<Real>{1e-9}, std::optional<Real>{});
-        const Run r = run(tol, false, 1, 1.0, 1.0, std::nullopt);
+        const Run r = run(tol, 1, 1.0, 1.0, std::nullopt);
         REQUIRE(r.result.status == Status::Optimal);
         CHECK_THAT(r.result.objective, WithinAbs(1.0 + kMiss, 1e-14));
         CHECK(r.x[0] == 1.0 - kMiss);
@@ -344,33 +338,33 @@ TEST_CASE("DualSimplex: final primal tolerance repairs a bound missed within 1e-
         CHECK(r.stats.final_primal_given_up == 0);
     }
     SECTION("a miss within the final tolerance is left") {
-        const Run r = run(6e-8, false, 1, 1.0, 1.0, std::nullopt);
+        const Run r = run(6e-8, 1, 1.0, 1.0, std::nullopt);
         REQUIRE(r.result.status == Status::Optimal);
         CHECK(r.result.objective == 1.0);
         CHECK(r.stats.final_primal_pricings == 0);
     }
     SECTION("an LP infeasible by less than 1e-7 is Infeasible, with a proof") {
-        const Run off = run(0.0, false, 1, 1.0, 0.0, std::nullopt);
+        const Run off = run(0.0, 1, 1.0, 0.0, std::nullopt);
         CHECK(off.result.status == Status::Optimal);
-        const Run r = run(std::nullopt, false, 1, 1.0, 0.0, std::nullopt);
+        const Run r = run(std::nullopt, 1, 1.0, 0.0, std::nullopt);
         CHECK(r.result.status == Status::Infeasible);
         CHECK(r.stats.final_primal_pricings == 1);
         CHECK(r.stats.final_primal_given_up == 0);
     }
     SECTION("no proof: an entry too small to pivot on can repair the row") {
         // 1e-10 y reaches 1e-4 over y's box, so the LP is feasible.
-        const Run r = run(std::nullopt, false, 1, 1e-10, 1e6, std::nullopt);
+        const Run r = run(std::nullopt, 1, 1e-10, 1e6, std::nullopt);
         REQUIRE(r.result.status == Status::Optimal);
         CHECK(r.result.objective == 1.0);
         CHECK(r.stats.final_primal_pricings == 1);
         CHECK(r.stats.final_primal_given_up == 1);
     }
     SECTION("the budget: one row is repaired, the other stays within 1e-7") {
-        const Run both = run(std::nullopt, false, 2, 1.0, 1.0, std::nullopt);
+        const Run both = run(std::nullopt, 2, 1.0, 1.0, std::nullopt);
         REQUIRE(both.result.status == Status::Optimal);
         CHECK_THAT(both.result.objective, WithinAbs(2.0 + 2.0 * kMiss, 1e-14));
         CHECK(both.stats.final_primal_budget_exhausted == 0);
-        const Run r = run(std::nullopt, false, 2, 1.0, 1.0, 1);
+        const Run r = run(std::nullopt, 2, 1.0, 1.0, 1);
         REQUIRE(r.result.status == Status::Optimal);
         CHECK_THAT(r.result.objective, WithinAbs(2.0 + kMiss, 1e-14));
         CHECK(r.stats.dual_pivots == 1);
@@ -441,12 +435,11 @@ TEST_CASE("DualSimplex: final primal tolerance beside a row of large values",
 // min x s.t. x >= 1, then a column z on the same row whose cost is 5e-8 less:
 // from the warm basis (x basic, y = 1) z prices at -5e-8, within the dual
 // tolerance 1e-7. The final clean-up's tighter tolerance (#608) enters it; it
-// is on by default (#685) and off in mip().
+// is on by default (#685).
 TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
           "[dual_simplex][final_dual_tol]") {
     constexpr Real kGap = 5e-8;
-    const auto run = [&](std::optional<Real> final_tol, bool mip = false,
-                         std::optional<Int> budget = std::nullopt) {
+    const auto run = [&](std::optional<Real> final_tol, std::optional<Int> budget = std::nullopt) {
         LpProblem lp;
         lp.num_cols = 1;
         lp.obj = {1.0};
@@ -459,7 +452,7 @@ TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
         lp.matrix = SparseMatrix(1, 1, std::vector<Triplet>{{0, 0, 1.0}});
         DualSimplexSolver solver;
         solver.setVerbose(false);
-        DualSimplexOptions options = mip ? DualSimplexOptions::mip() : DualSimplexOptions{};
+        DualSimplexOptions options;
         options.enable_scaling = false;
         options.enable_cost_perturbation = false;
         if (final_tol) {
@@ -489,13 +482,6 @@ TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
             CHECK(stats.first_final_dual_pricing == -1);
         }
     }
-    SECTION("mip(): off") {
-        CHECK(DualSimplexOptions::mip().final_dual_tolerance == 0.0);
-        const auto [result, stats, x] = run(std::nullopt, true);
-        REQUIRE(result.status == Status::Optimal);
-        CHECK(result.objective == 1.0);
-        CHECK(stats.final_dual_pricings == 0);
-    }
     SECTION("on: z enters, at 1e-9 and by default") {
         CHECK(DualSimplexOptions{}.final_dual_tolerance == 1e-9);
         const auto tol = GENERATE(std::optional<Real>{1e-9}, std::optional<Real>{});
@@ -511,7 +497,7 @@ TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
         CHECK(x[1] == 1.0);
     }
     SECTION("a spent budget stops as 1e-7 would (#685)") {
-        const auto [result, stats, x] = run(std::nullopt, false, Int{0});
+        const auto [result, stats, x] = run(std::nullopt, Int{0});
         REQUIRE(result.status == Status::Optimal);
         CHECK(result.objective == 1.0);
         CHECK(stats.primal_pivots == 0);
@@ -612,11 +598,11 @@ TEST_CASE("DualSimplex: the auto refactor window is the work trigger's under FT"
         return Access::refactorWindow(solver);
     };
     CHECK(window(DualSimplexOptions{}) == Window{5000, 4.0});
-    CHECK(window(DualSimplexOptions::mip()) == Window{75, 0.0});
+    CHECK(window(mipx::test::plainDualOptions()) == Window{75, 0.0});
 
-    // A MIP's options turn the trigger off themselves, so the update alone
+    // Those options turn the trigger off themselves, so the update alone
     // does not bring it back.
-    DualSimplexOptions opts = DualSimplexOptions::mip();
+    DualSimplexOptions opts = mipx::test::plainDualOptions();
     opts.lu_forrest_tomlin = true;
     CHECK(window(opts) == Window{300, 0.0});
 
@@ -1350,7 +1336,7 @@ TEST_CASE("DualSimplex: enabled primal progress gate impacts degen3 run without 
     auto lp = readMps(path);
 
     DualSimplexSolver disabled_solver;
-    DualSimplexOptions disabled_opts = DualSimplexOptions::mip();
+    DualSimplexOptions disabled_opts = mipx::test::plainDualOptions();
     disabled_opts.max_solve_seconds = 1.0;
     disabled_opts.primal_feasible_dual_progress_window = 0;
     disabled_opts.primal_feasible_refactor_cooldown = 0;
@@ -1360,7 +1346,7 @@ TEST_CASE("DualSimplex: enabled primal progress gate impacts degen3 run without 
     REQUIRE(disabled_result.status != Status::Error);
 
     DualSimplexSolver enabled_solver;
-    DualSimplexOptions enabled_opts = DualSimplexOptions::mip();
+    DualSimplexOptions enabled_opts = mipx::test::plainDualOptions();
     enabled_opts.max_solve_seconds = 1.0;
     enabled_opts.primal_feasible_dual_progress_window = 1;
     enabled_opts.primal_feasible_refactor_cooldown = 0;
@@ -1533,7 +1519,7 @@ TEST_CASE("Regression #298: an optimum reached under bound perturbation is a ver
     constexpr Index n = kChainCols;
     const LpProblem lp = chainLp();
     DualSimplexSolver solver;
-    DualSimplexOptions opts = DualSimplexOptions::mip();
+    DualSimplexOptions opts = mipx::test::plainDualOptions();
     opts.enable_bound_perturbation = true;
     opts.bound_perturbation_stall_pivots = 1;
     opts.bound_perturbation_magnitude = 1e-3;
@@ -1566,17 +1552,16 @@ TEST_CASE("Regression #298: an optimum reached under bound perturbation is a ver
 // basis is primal feasible, so without it the solve is primal pivots only; at
 // a stall threshold of one the first degenerate pivot shrinks the box, the
 // basics on their bounds become infeasible and dual pivots must repair them.
-// It is off by default and on in mip().
+// It is off by default.
 TEST_CASE("DualSimplex: the inward stall perturbation sends a primal phase back to the dual",
           "[dual_simplex][degeneracy]") {
     CHECK_FALSE(DualSimplexOptions{}.enable_bound_perturbation);
-    CHECK(DualSimplexOptions::mip().enable_bound_perturbation);
 
     const LpProblem lp = chainLp();
     auto solveWith = [&](bool inward) {
         DualSimplexSolver solver;
-        // mip() has no box phase 1, which would take the primal phase's place.
-        DualSimplexOptions opts = DualSimplexOptions::mip();
+        // Without box phase 1, which would take the primal phase's place.
+        DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = inward;
         opts.bound_perturbation_stall_pivots = 1;
@@ -1625,7 +1610,7 @@ TEST_CASE("DualSimplex: outward bound perturbation solves Beale's cycling LP",
 
     auto solveWith = [&](bool outward) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = DualSimplexOptions::mip();
+        DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_bound_perturbation = false;
         opts.enable_cost_perturbation = false;
         opts.enable_primal_bound_perturbation = outward;
@@ -1681,7 +1666,7 @@ TEST_CASE("DualSimplex: outward stall perturbation solves Beale's cycling LP",
 
     auto solveWith = [&](bool outward) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = DualSimplexOptions::mip();
+        DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = true;
         opts.bound_perturbation_outward = outward;
@@ -1734,7 +1719,7 @@ TEST_CASE("DualSimplex: a stalled primal phase puts the outward perturbation on"
 
     auto solveWith = [&](Int stall_pivots, bool outward_stall_mode) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = DualSimplexOptions::mip();
+        DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = outward_stall_mode;
         opts.bound_perturbation_outward = outward_stall_mode;
@@ -1782,7 +1767,7 @@ TEST_CASE("DualSimplex: the outward stall perturbation stays on until the optimu
     const LpProblem lp = chainLp();
     auto solveWith = [&](bool outward) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = DualSimplexOptions::mip();
+        DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_bound_perturbation = true;
         opts.bound_perturbation_outward = outward;
         opts.bound_perturbation_stall_pivots = 1;
@@ -1836,7 +1821,7 @@ TEST_CASE("DualSimplex: an exhausted cleanup on an infeasible basis is not optim
 
     auto solveWith = [&](Int cleanup_limit) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = DualSimplexOptions::mip();
+        DualSimplexOptions opts = mipx::test::plainDualOptions();
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = false;
         opts.enable_primal_bound_perturbation = true;
@@ -1962,7 +1947,7 @@ TEST_CASE("DualSimplex: degeneracy stats count the phase-1 cost shifts",
     lp.row_upper = {1.0};
     lp.matrix = SparseMatrix(1, 2, {1.0, 1.0}, {0, 1}, {0, 2});
     DualSimplexSolver solver;
-    solver.setOptions(DualSimplexOptions::mip());
+    solver.setOptions(mipx::test::plainDualOptions());
     solver.setVerbose(false);
     solver.load(lp);
     const auto result = solver.solve();
@@ -3433,7 +3418,7 @@ TEST_CASE("DualSimplex: a primal repair row tiny against its column is overshot"
     lp.matrix = SparseMatrix(2, 2, {1e-6, -1.0, 1e6}, {0, 1, 0}, {0, 2, 3});
     DualSimplexSolver solver;
     solver.setVerbose(false);
-    auto opts = DualSimplexOptions::mip();
+    auto opts = mipx::test::plainDualOptions();
     opts.enable_scaling = false;
     solver.setOptions(opts);
     solver.load(lp);
@@ -3716,10 +3701,10 @@ TEST_CASE("DualSimplex: power-of-two scale factors read bounds back exactly",
     CHECK_THAT(rounded_cut.objective, WithinAbs(plain_cut.objective, 1e-9));
 }
 
-TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") {
-    // #609, #887: the tree starts from mip(), a plain LP solved through
-    // MipSolver does not, and setLpOptions wins over both.
-    CHECK_FALSE(MipSolver().getLpOptions().lu_forrest_tomlin);
+TEST_CASE("MipSolver: a MIP takes mip()'s steepest edge fields, a pure LP does not", "[mip][lp]") {
+    // #609, #1145: the tree starts from mip(), a plain LP solved through
+    // MipSolver from an LP's defaults, and setLpOptions wins over both.
+    CHECK_FALSE(MipSolver().getLpOptions().auto_dse_each_solve);
     const auto lp = buildBoxedRangedLP(40, 120);
     const auto dualIterations = [&](const DualSimplexOptions& opts) {
         DualSimplexSolver solver;
@@ -3767,6 +3752,64 @@ TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") 
     const DualSimplexOptions lp_options;
     REQUIRE(treeIterations(&tree_options) != treeIterations(&lp_options));
     CHECK(treeIterations(nullptr) == treeIterations(&tree_options));
+}
+
+TEST_CASE("MipSolver: a MIP's LPs run without the final tolerances",
+          "[mip][lp][final_dual_tol][final_primal_tol]") {
+    // Two columns share one row, and the first enters it. Dual side: Harris's
+    // ratio test takes it for its larger entry, though the second costs 5e-8
+    // less per unit. Primal side: it ends 5e-8 above its upper bound. The
+    // final clean-up of either tolerance pivots once more. The third column
+    // makes the model a MIP.
+    constexpr Real kMiss = 5e-8;
+    const bool dual_side = GENERATE(true, false);
+    CAPTURE(dual_side);
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.obj = dual_side ? std::vector<Real>{1.0, 0.5 * (1.0 - kMiss), 1.0}
+                       : std::vector<Real>{1.0, 2.0, 1.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {dual_side ? 4.0 : 1.0, 4.0, 1.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous, VarType::Binary};
+    lp.num_rows = 1;
+    lp.row_lower = {dual_side ? 1.0 : 1.0 + kMiss};
+    lp.row_upper = {kInf};
+    lp.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, dual_side ? 0.5 : 1.0}});
+
+    auto on = DualSimplexOptions::mip();
+    on.enable_scaling = false;
+    on.enable_cost_perturbation = false;
+    on.enable_bfrt = false;  // a flip would settle the primal side
+    REQUIRE(on.final_dual_tolerance == 1e-9);
+    REQUIRE(on.final_primal_tolerance == 1e-9);
+    auto off = on;
+    off.final_dual_tolerance = off.final_primal_tolerance = 0.0;
+
+    const auto lpIterations = [&](const DualSimplexOptions& options) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(options);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return result.iterations;
+    };
+    REQUIRE(lpIterations(on) == lpIterations(off) + 1);
+
+    const auto mipIterations = [&](const DualSimplexOptions& options) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(1);
+        solver.setLpOptions(options);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        REQUIRE(result.lp_iterations > 0);
+        return result.lp_iterations;
+    };
+    CHECK(mipIterations(on) == mipIterations(off));
 }
 
 TEST_CASE("DualSimplex: the sparse flip update reaches the recomputed optimum",
@@ -4388,7 +4431,7 @@ TEST_CASE("DualSimplex: a warm start keeps only DSE weights that are still exact
 TEST_CASE("DualSimplex: the HiGHS fallback rule keeps accurate DSE on", "[dual_simplex][dse]") {
     const auto lp = buildBoxedRangedLP(40, 120);
 
-    DualSimplexOptions opts = DualSimplexOptions::mip();
+    DualSimplexOptions opts = mipx::test::plainDualOptions();
     opts.pricing = PricingStrategy::SteepestEdge;
     opts.retain_dse_weights = true;
     opts.dse_exact_pivot_weight = true;
@@ -4615,7 +4658,7 @@ TEST_CASE("DualSimplex: the Devex stall switch holds under the HiGHS fallback ru
 
     // A weight error threshold of 0 leaves DSE at the first check; back on
     // DSE after the stall, the rule is not checked again (#712).
-    DualSimplexOptions opts = DualSimplexOptions::mip();
+    DualSimplexOptions opts = mipx::test::plainDualOptions();
     opts.pricing = PricingStrategy::Auto;
     opts.dse_fallback_rule = DseFallbackRule::HiGHS;
     opts.dse_weight_log_error_threshold = 0.0;
@@ -4642,7 +4685,7 @@ TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",
     // Updated from the stale pivot weight, the DSE weights drift from the
     // exact ones, and a low threshold turns that drift into a fallback.
     // With the exact pivot weight stored, the same threshold is not reached.
-    DualSimplexOptions opts = DualSimplexOptions::mip();
+    DualSimplexOptions opts = mipx::test::plainDualOptions();
     opts.pricing = PricingStrategy::Auto;
     opts.dse_fallback_rule = DseFallbackRule::HiGHS;
     opts.retain_dse_weights = true;
@@ -5608,7 +5651,7 @@ TEST_CASE("DualSimplex: a warm start flips a column that was fixed at its upper 
     lp.matrix = SparseMatrix(1, 3, std::move(row), {0, 1, 2}, {0, 3});
 
     DualSimplexSolver solver;
-    solver.setOptions(DualSimplexOptions::mip());
+    solver.setOptions(mipx::test::plainDualOptions());
     solver.setVerbose(false);
     solver.load(lp);
     solver.setColBounds(0, x_fixed, x_fixed);

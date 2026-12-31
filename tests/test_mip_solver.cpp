@@ -6344,11 +6344,11 @@ TEST_CASE("Root LP look-ahead warms a real root split within a deterministic wor
         optimum = std::min(optimum, result.objective);
     }
     REQUIRE(optimum == 3);
-    const auto check_optimal = [&]() {
+    const auto check_optimal = [&](Real margin = 0) {
         const auto result = solver.solve();
         REQUIRE(result.status == Status::Optimal);
-        CHECK(result.objective == optimum);
-        CHECK(result.best_bound == optimum);
+        CHECK_THAT(result.objective, WithinAbs(optimum, margin));
+        CHECK_THAT(result.best_bound, WithinAbs(optimum, margin));
         REQUIRE(result.solution.size() == 6);
         CHECK(pointHoldsModel(model, result.solution));
     };
@@ -6518,7 +6518,9 @@ TEST_CASE("Root LP look-ahead warms a real root split within a deterministic wor
     solver.load(model);
     solver.setRootLpLookaheadDepth(2);
     solver.setRootLpLookaheadWork(20000);
-    check_optimal();
+    // Propagation bounds each t by its row less the row slack of kTol, and
+    // which of the tied optima the search ends at decides if one sits there.
+    check_optimal(6 * DomainPropagator::kTol + 1e-12);
     REQUIRE(stats.samples.size() > 6);
     const auto& already_entailed = stats.samples[6];
     CHECK(already_entailed.branch.level == 2);

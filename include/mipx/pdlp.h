@@ -121,8 +121,10 @@ struct PdlpOptions {
     /// Set to true by the caller to stop the solve.
     const std::atomic<bool>* stop_flag = nullptr;
 
-    // The simplex that cleans up after it runs on the options of a MIP's LPs,
-    // DualSimplexOptions::mip(), as at a MIP's root.
+    // The simplex that cleans up after it starts from the options of a MIP's
+    // LPs, DualSimplexOptions::mip() without the final tolerances. Its scaling,
+    // warm start and refactorization window are the clean-up's own, as for an
+    // LP: crossoverCleanupOptions() in src/lp/lp_crossover.h.
     bool mip_simplex = false;
 
     // Optional decay rules. A fraction in (0, 1) enables a rule.

@@ -2920,7 +2920,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         } cutoff_off{objective_cutoff_, std::exchange(objective_cutoff_, std::nullopt)};
         // A refuted warm optimum's repair (#1129) needs the final dual
         // tolerance to price what refuted it, also where the caller's options
-        // leave it off (mip()). The checks below run on the caller's.
+        // leave it off (MipSolver's). The checks below run on the caller's.
         struct FinalDualTol {
             Real& tol;
             Real saved;

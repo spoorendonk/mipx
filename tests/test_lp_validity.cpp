@@ -37,6 +37,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/mip_solver.h"
 #include "mipx/pdlp.h"
+#include "plain_dual_options.h"
 #include "validity_rng.hpp"
 
 #include <algorithm>
@@ -1593,6 +1594,14 @@ TEST_CASE("Regression #243: a row repaired exactly to its bound is not a Farkas 
 
 namespace {
 
+// What MipSolver::lpOptions() gives a MIP's LPs by default.
+DualSimplexOptions nodeLpOptions() {
+    DualSimplexOptions options = DualSimplexOptions::mip();
+    options.final_dual_tolerance = 0.0;
+    options.final_primal_tolerance = 0.0;
+    return options;
+}
+
 // Solve `lp` cold, add the cut row, and re-solve warm under every iteration
 // limit below the measured total. The warm verdict fails the solver's check
 // and triggers a cold retry. Require a limited run that restores the warm
@@ -1604,16 +1613,17 @@ void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
     const std::vector<Index> starts{0};
     const std::vector<Real> los{lo};
     const std::vector<Real> ups{up};
-    auto resolve = [&](Int limit) {
+    auto resolve = [&](Int limit, const DualSimplexOptions& options) {
         DualSimplexSolver solver;
-        solver.setOptions(DualSimplexOptions::mip());
+        solver.setOptions(options);
         REQUIRE(solveLiteral(solver, lp).status == Status::Optimal);
         solver.addRows(starts, idx, vals, los, ups);
         solver.setIterationLimit(limit);
         const LpResult result = solver.solve();
         return std::pair{result, solver.getRefactorStats()};
     };
-    const auto [full, full_refactors] = resolve(10000);
+    const DualSimplexOptions plain = mipx::test::plainDualOptions();
+    const auto [full, full_refactors] = resolve(10000, plain);
     REQUIRE(full.status == full_status);
 #if !defined(MIPX_FP_CONTRACT_OFF)
     REQUIRE(full.iterations == default_iterations);
@@ -1621,12 +1631,23 @@ void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
     REQUIRE(full_refactors.start >= 2);
     bool restored_warm_basis = false;
     for (Int limit = 1; limit < full.iterations; ++limit) {
-        const auto [limited, refactors] = resolve(limit);
+        const auto [limited, refactors] = resolve(limit, plain);
         INFO("iteration limit " << limit << " of " << full.iterations);
         CHECK(limited.status == Status::IterLimit);
         restored_warm_basis |= refactors.cold_restore > 0;
     }
     CHECK(restored_warm_basis);
+
+    // The same limits on the options a MIP's LPs run on. Their path may have
+    // no failed verdict in it, but no limit may give one.
+    const DualSimplexOptions mip = nodeLpOptions();
+    const LpResult mip_full = resolve(10000, mip).first;
+    REQUIRE(mip_full.status == full_status);
+    REQUIRE(mip_full.iterations >= 1);
+    for (Int limit = 0; limit < mip_full.iterations; ++limit) {
+        INFO("mip(), iteration limit " << limit << " of " << mip_full.iterations);
+        CHECK(resolve(limit, mip).first.status == Status::IterLimit);
+    }
 }
 
 }  // namespace
@@ -2144,7 +2165,7 @@ TEST_CASE("Regression #682: exactly infeasible sweep LPs on the dual simplex", "
 // withdrawn to Error, with no ray left to read (#318).
 void requireErrorWithoutRay(const LpProblem& lp) {
     DualSimplexSolver solver;
-    solver.setOptions(DualSimplexOptions::mip());
+    solver.setOptions(mipx::test::plainDualOptions());
     const LpResult res = solveLiteral(solver, lp);
     INFO(describe(lp));
     REQUIRE(res.status == Status::Error);
@@ -2195,13 +2216,13 @@ TEST_CASE("Regression #305: a cold Farkas ray that fails in the model's units is
     // verdict only with iterations left, so the clean-up always gets some,
     // and only a budget cut inside it gives Error.
     DualSimplexSolver first;
-    first.setOptions(DualSimplexOptions::mip());
+    first.setOptions(mipx::test::plainDualOptions());
     const LpResult full = solveLiteral(first, lp);
     REQUIRE(full.status == Status::Infeasible);
     int errors = 0;
     for (Int limit = 1; limit < full.iterations; ++limit) {
         DualSimplexSolver cut_short;
-        cut_short.setOptions(DualSimplexOptions::mip());
+        cut_short.setOptions(mipx::test::plainDualOptions());
         cut_short.setVerbose(false);
         cut_short.setIterationLimit(limit);
         cut_short.load(lp);
@@ -2212,6 +2233,25 @@ TEST_CASE("Regression #305: a cold Farkas ray that fails in the model's units is
         errors += res.status == Status::Error ? 1 : 0;
     }
     CHECK(errors > 0);
+
+    // On the options a MIP's LPs run on, no limit gives a verdict either.
+    const auto limitedMip = [&](Int limit) {
+        DualSimplexSolver solver;
+        solver.setOptions(nodeLpOptions());
+        solver.setVerbose(false);
+        solver.setIterationLimit(limit);
+        solver.load(lp);
+        const LpResult res = solver.solve();
+        return std::pair{res, solver.getDualRay().empty()};
+    };
+    const LpResult mip_full = limitedMip(10000).first;
+    REQUIRE(mip_full.status == Status::Infeasible);
+    for (Int limit = 0; limit < mip_full.iterations; ++limit) {
+        const auto [res, no_ray] = limitedMip(limit);
+        INFO("mip(), iteration limit " << limit << " of " << mip_full.iterations);
+        CHECK((res.status == Status::IterLimit || res.status == Status::Error));
+        CHECK(no_ray);
+    }
 }
 
 TEST_CASE("Regression #305: a cold Infeasible on a feasible model is withdrawn to Error",

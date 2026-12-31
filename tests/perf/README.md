@@ -973,8 +973,8 @@ adjacency, supernodes) the mean of N more factorizations with
 `profiled_seconds`, so the profile's own cost shows. `--dual-pricing`, `--dual-lu-update` and
 `--dual-lu-dense-switch` take `mipx-solve`'s values. The pivots run under
 `DualSimplexOptions::mip()` with the logical jitter and
-`row_price_untracked` off, so neither an LP's
-defaults nor pure DSE's default jitter (#642) moves the bases.
+`row_price_untracked` off, so pure DSE's default jitter (#642) does not move
+the bases. A change of the LP defaults does.
 `--dual-lu-prepass on`
 turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the
 timed factorizations only, so both settings factorize the same basis; its
@@ -1515,9 +1515,10 @@ search's LPs start from, `DualSimplexOptions::mip()`, again after the other
 that only count for them (`actual_work_counter`) show nothing there.
 All dual simplex solves of the search take it: the root (racing root
 included), nodes, strong branching, heuristics, parallel workers and
-sub-MIPs. The simplex that cleans up after a barrier or PDLP root does not,
+sub-MIPs. The simplex that cleans up after a barrier root does not, the one
+after a PDLP root has `warm_box_phase1` and `lu_work_refactor_ratio` off,
 and the search sets its own time limits over `max_solve_seconds` and keeps
-`final_primal_tolerance` off (#695).
+`final_primal_tolerance` and `final_dual_tolerance` off (#695).
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its

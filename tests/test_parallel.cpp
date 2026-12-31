@@ -952,12 +952,13 @@ struct TreeCutRun {
 /// or in the tree workers' LPs too (#807).
 enum class RootCuts { None, AtRoot, InWorkers };
 
-/// The tree cut pool's model. Its proof runs need a tree where every one learns
+/// The tree cut pool's model. Its proof runs need a tree where most learn
 /// some: on the smaller model four workers learn one proof or none, since
-/// nodes start from their parent's bounds (#929, #1080), on the larger about
-/// ten.
+/// nodes start from their parent's bounds (#929, #1080). It must also find cuts
+/// at depth two or less wherever the root cuts are: with them in the workers
+/// some knapsacks of this size find none in half the runs or in all (#1145).
 LpProblem buildTreeCutModel(bool lp_proofs) {
-    return lp_proofs ? buildProofKnapsack(18, 4) : buildProofKnapsack(14, 0);
+    return lp_proofs ? buildProofKnapsack(20, 4) : buildProofKnapsack(14, 0);
 }
 
 TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs,
@@ -1100,9 +1101,10 @@ TEST_CASE("Parallel: opportunistic conflicts learn and reuse through a shared po
 
 TEST_CASE("Parallel: tree workers learn LP proofs and shortened rays (#789)",
           "[parallel][tbb][conflicts]") {
-    // The serial run learns one shortened ray, cutoff proofs and combined
+    // The serial run learns shortened rays, cutoff proofs and combined
     // proofs; the stagnation fixtures prune by propagation and learn none.
-    const auto lp = buildProofKnapsack(14, 0);
+    // Few salts give a shortened ray.
+    const auto lp = buildProofKnapsack(14, 2);
     const auto serial =
         solveWithConflicts(lp, 1, false, ParallelMode::Deterministic, /*lp_proofs=*/true);
     REQUIRE(serial.result.status == Status::Optimal);
@@ -1248,7 +1250,7 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
             Int proof_work = 0;
             Int admitted = 0;
             Int rows_synced = 0;
-            for (Int repeat = 0; repeat < 3; ++repeat) {
+            for (Int repeat = 0; repeat < 5; ++repeat) {
                 CAPTURE(repeat);
                 const auto run = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts,
                                                    kOpportunistic, persistent);

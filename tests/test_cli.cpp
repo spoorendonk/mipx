@@ -2140,7 +2140,7 @@ TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
     CHECK(solve("--dual-option pricing=devex") != plain);
     // At its mip() value it changes nothing, so the other fields are
     // mip()'s too, not an LP's.
-    CHECK(solve("--dual-option lu_forrest_tomlin=off") == plain);
+    CHECK(solve("--dual-option auto_dse_each_solve=off") == plain);
 
     // MipSolver sets the next field over its LP options, from a setting of
     // its own, and the option still goes last.
@@ -2334,11 +2334,12 @@ TEST_CASE("CLI: --submip-rins reaches the tree search", "[cli]") {
 }
 
 TEST_CASE("CLI: --submip-stall-nodes reaches the sub-MIPs", "[cli]") {
-    // With a whole solve's defaults the sub-MIPs of this model close before they stall.
+    // With a whole solve's defaults, or with plunging, the sub-MIPs of this
+    // model close before they stall.
     const std::string base = "'" + testDataDir() +
                              "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
                              "--no-cutoff-probing --verbose --submip-rins "
-                             "--submip-defaults-share 0 ";
+                             "--submip-defaults-share 0 --submip-plunge-depth 0 ";
     const auto off = runSolver(base + "--submip-stall-nodes 0");
     const auto on = runSolver(base + "--submip-stall-nodes 1");
     CHECK(off.mentions("stalled=0"));
@@ -2403,9 +2404,10 @@ TEST_CASE("CLI: --nested-submip-cut-rounds reaches the sub-MIPs", "[cli]") {
 }
 
 TEST_CASE("CLI: --submip-defaults-share reaches the sub-MIPs", "[cli]") {
+    // On the default seed the sub-MIPs take as many iterations either way.
     const std::string base = "'" + testDataDir() +
                              "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
-                             "--no-cutoff-probing --verbose --submip-rins ";
+                             "--no-cutoff-probing --verbose --submip-rins --seed 3 ";
     const auto iterations = [&](const std::string& option) {
         CAPTURE(option);
         const auto run = runSolver(base + option);

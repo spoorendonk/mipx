@@ -483,6 +483,28 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
     return basis;
 }
 
+DualSimplexOptions crossoverCleanupOptions(bool mip) {
+    DualSimplexOptions options = mip ? DualSimplexOptions::mip() : DualSimplexOptions{};
+    if (mip) {
+        options.final_dual_tolerance = 0.0;  // as MipSolver's own LPs
+    }
+    // The warm box pass, on by default since #774, was measured on LP
+    // sequences, not on a crossover basis: the clean-up keeps its warm path.
+    // Likewise power-of-two Ruiz scaling, the default since #786, measured on
+    // dual simplex solves only: the clean-up keeps Auto, unrounded. And the
+    // final primal tolerance (#695): an Infeasible of it on a presolved LP is
+    // for the caller to check, which a barrier's caller is not told of. The
+    // refactor window is the 300 updates without the work trigger: the longer
+    // one of #839 pivots a different path from a crossover basis, which cost
+    // 11% over a Netlib panel (d6cube 3329 -> 9479 iterations).
+    options.warm_box_phase1 = false;
+    options.scaling_strategy = ScalingStrategy::Auto;
+    options.scaling_round_pow2 = false;
+    options.final_primal_tolerance = 0.0;
+    options.lu_work_refactor_ratio = 0.0;
+    return options;
+}
+
 LpResult solveCrossoverBasis(DualSimplexSolver& simplex, std::span<const BasisStatus> basis) {
     simplex.setBasis(basis);
     return simplex.solve();

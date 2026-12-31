@@ -1103,16 +1103,7 @@ LpResult PdlpSolver::solve() {
     }
 
     DualSimplexSolver simplex;
-    auto options = options_.mip_simplex ? DualSimplexOptions::mip() : simplex.getOptions();
-    // As the barrier's crossover: the warm box pass (on since #774) was not
-    // measured on a crossover basis, nor was power-of-two Ruiz scaling (#786),
-    // nor the final primal tolerance (#695), and the work trigger's longer
-    // refactor window lost on the barrier's (#839).
-    options.warm_box_phase1 = false;
-    options.lu_work_refactor_ratio = 0.0;
-    options.final_primal_tolerance = 0.0;
-    options.scaling_strategy = ScalingStrategy::Auto;
-    options.scaling_round_pow2 = false;
+    auto options = crossoverCleanupOptions(options_.mip_simplex);
     options.deadline = deadline;
     options.stop_flag = options_.stop_flag;
     simplex.setOptions(options);
