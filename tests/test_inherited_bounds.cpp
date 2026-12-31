@@ -70,8 +70,10 @@ struct Model {
     explicit Model(LpProblem problem) : lp(std::move(problem)) { enumerate(); }
 
     /// Set-partitioning and narrow knapsack rows: propagation fixes columns at
-    /// most nodes, and many subtrees are infeasible.
-    explicit Model(std::uint32_t seed) {
+    /// most nodes, and many subtrees are infeasible. With `apart` there are also
+    /// three columns that share no row with the others and are branched on too,
+    /// so most conflicts do not need the whole branching path.
+    explicit Model(std::uint32_t seed, bool apart = false) {
         constexpr Index kCols = 14;
         constexpr Index kPartitions = 3;
         constexpr Index kKnapsacks = 4;
@@ -109,7 +111,21 @@ struct Model {
                 }
             }
         }
-        lp.matrix = SparseMatrix(lp.num_rows, kCols, std::move(entries));
+        if (apart) {
+            // Two of the three fit, two and a half in the LP.
+            for (Index j = kCols; j < kCols + 3; ++j) {
+                lp.obj.push_back(-1000.0);  // So they are branched on first.
+                entries.push_back({lp.num_rows, j, 2.0});
+            }
+            lp.num_cols += 3;
+            lp.col_type.resize(lp.num_cols, VarType::Binary);
+            lp.col_lower.resize(lp.num_cols, 0.0);
+            lp.col_upper.resize(lp.num_cols, 1.0);
+            lp.row_lower.push_back(-kInf);
+            lp.row_upper.push_back(5.0);
+            ++lp.num_rows;
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
         enumerate();
     }
 
@@ -374,6 +390,79 @@ TEST_CASE("No learned clause cuts off a point it should keep", "[mip][conflicts]
     }
 }
 
+TEST_CASE("A conflict on an inherited bound is learned from a replay of the node",
+          "[mip][conflicts][inherit]") {
+    const auto learning = GENERATE(Learning::Propagation, Learning::All);
+    const auto mode = kTreeModes[GENERATE(0, 1, 2, 3)];
+    const bool keep = GENERATE(false, true);
+    CAPTURE(static_cast<int>(learning), mode.threads, static_cast<int>(mode.parallel),
+            mode.batch_branching, keep);
+    static const auto kModels = [] {
+        std::vector<Model> models;
+        for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+            models.emplace_back(seed, /*apart=*/true);
+        }
+        return models;
+    }();
+    MipConflictStats::Replays replays;
+    Int fallbacks = 0;
+    Int fallbacks_without = 0;
+    for (std::size_t seed = 0; seed < kModels.size(); ++seed) {
+        const Model& model = kModels[seed];
+        for (const bool replay : {false, true}) {
+            CAPTURE(seed, replay);
+            MipSolver solver;
+            configure(solver, mode, learning, true);
+            solver.setPreLpPropagationBoundsEnabled(keep);
+            solver.setConflictReplayEnabled(replay);
+            solver.setConflictBenchStats(true);
+            // Its rows order the three equal columns, and a clause that follows
+            // from them cuts off points of the model as it was given.
+            solver.setSymmetryEnabled(false);
+            solver.load(model.lp);
+            const auto result = solver.solve();
+            if (model.best == kInf) {
+                CHECK(result.status == Status::Infeasible);
+            } else {
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(model.best, 1e-5));
+            }
+            const auto& stats = solver.getConflictStats();
+            if (!replay) {
+                CHECK((stats.replays == MipConflictStats::Replays{}));
+                fallbacks_without += stats.bound_conflict_fallbacks;
+                continue;
+            }
+            fallbacks += stats.bound_conflict_fallbacks;
+            replays += stats.replays;
+            CHECK(stats.replays.learned <= stats.bound_conflicts_learned);
+            // The back-off sees the replays' row visits, which no node needs.
+            const auto& reasons = solver.getReasonWork();
+            CHECK(test::MipSolverConflictAccess::conflictWork(solver) >=
+                  reasons.bounds + reasons.scanned + stats.bound_literal_checks +
+                      stats.replays.row_visits);
+            for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
+                const Real cutoff = clause.bound_scope ? clause.bound_scope->cutoff : model.best;
+                CHECK(pointsCutOff(model, clause, cutoff) == 0);
+            }
+        }
+    }
+    INFO("tried " << replays.tried << " learned " << replays.learned << " not repeated "
+                  << replays.not_repeated << " limited " << replays.limited
+                  << " with reduced costs " << replays.with_reduced_costs << " fallbacks "
+                  << fallbacks << " without " << fallbacks_without << " literals "
+                  << replays.literals << " of the paths " << replays.path_literals);
+    CHECK(replays.learned + replays.not_repeated <= replays.tried);
+    CHECK(replays.limited + replays.with_reduced_costs <= replays.not_repeated);
+    if (mode.parallel == ParallelMode::Opportunistic) {
+        return;  // Which nodes fail, and how often, depends on the timing.
+    }
+    CHECK(replays.learned > 0);
+    CHECK(replays.row_visits > 0);
+    CHECK(replays.literals < replays.path_literals);
+    CHECK(fallbacks < fallbacks_without);
+}
+
 TEST_CASE("A clause that rests on a root fixing holds under the incumbent's cutoff only",
           "[mip][conflicts]") {
     // The root's reduced costs fix columns against its incumbent. A conflict
@@ -432,19 +521,30 @@ TEST_CASE("A node solved again after a refuted side counts its inherited bounds 
 }
 
 TEST_CASE("The deterministic tree repeats its search with inherited bounds", "[mip][inherit]") {
-    const auto run = [](const LpProblem& lp) {
+    const bool replay = GENERATE(false, true);
+    CAPTURE(replay);
+    Int replayed = 0;
+    const auto run = [&](const LpProblem& lp) {
         MipSolver solver;
-        configure(solver, {4, ParallelMode::Deterministic, true}, Learning::Path, true);
+        configure(solver, {4, ParallelMode::Deterministic, true},
+                  replay ? Learning::Propagation : Learning::Path, true);
+        solver.setConflictReplayEnabled(replay);
         solver.load(lp);
         const auto result = solver.solve();
         const auto& stats = solver.getLpStats();
+        const auto& replays = solver.getConflictStats().replays;
+        replayed += replays.tried;
         return std::tuple{result.status,
                           result.objective,
                           result.nodes,
                           result.lp_iterations,
                           result.work_units,
                           stats.inherited_bound_nodes,
-                          stats.inherited_bound_columns};
+                          stats.inherited_bound_columns,
+                          replays.tried,
+                          replays.learned,
+                          replays.row_visits,
+                          replays.clause_literals};
     };
     std::int64_t inherited = 0;
     for (std::uint32_t seed = 1; seed <= 6; ++seed) {
@@ -457,4 +557,5 @@ TEST_CASE("The deterministic tree repeats its search with inherited bounds", "[m
         }
     }
     CHECK(inherited > 0);
+    CHECK((replayed > 0) == replay);
 }

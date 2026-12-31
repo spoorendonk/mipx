@@ -272,6 +272,30 @@ struct MipSolver::NodeRun {
     // else a new one, made in `fresh`.
     DomainPropagator& postLpDomain(std::optional<DomainPropagator>& fresh);
 
+    // Learn from the contradiction in dp: its bound conflict, or that of a
+    // replay, or with learn_nogood the path.
+    void learnPropagationConflict(const DomainPropagator& dp, bool learn_nogood = true,
+                                  DeferredFixings* fixings = nullptr);
+    // Propagate the node again without its inherited bounds and learn from that
+    // conflict (setConflictReplayEnabled). False if it learned nothing.
+    bool replayConflict();
+    // One propagation of a replay to its fixpoint, learned clauses included, or
+    // until the work limit.
+    struct ReplayPass {
+        bool failed = false;
+        bool limited = false;
+        std::optional<LearnedBoundConflict> conflict;
+        std::uint64_t row_visits = 0;
+        std::uint64_t clause_literals = 0;
+    };
+    ReplayPass propagateReplay(DomainPropagator& dp) const;
+    // What reduced-cost fixing has set here, kept for a count of the replays only.
+    const bool marks_reduced_costs =
+        s.conflict_replay_enabled_ && s.conflict_bench_stats_ && s.inherit_bounds_;
+    std::vector<InheritedBounds::WideBound> reduced_cost_bounds;
+    // Before the LP gets the column's new bounds, as its old ones tell the side.
+    void markReducedCostBounds(Index col);
+
     // ---- separateCuts() ----
     // The cuts that hold in this subtree, for the children.
     std::vector<Cut> node_local_cuts;

@@ -774,11 +774,13 @@ private:
 /// `parent` and, linked to it, the bounds of integer columns that lower/upper hold tighter than
 /// entry_lower/entry_upper, the bounds the node had with `parent` applied. `parent` itself if there
 /// are none, so null without one. Integer bounds are rounded, so they pass no error down the tree;
-/// continuous ones are left out.
+/// continuous ones are left out. `reduced_cost` marks what reduced-cost fixing set at the node
+/// (InheritedBounds::reduced_cost).
 std::shared_ptr<const InheritedBounds> boundsForChildren(
     const LpProblem& problem, std::shared_ptr<const InheritedBounds> parent,
     std::span<const Real> entry_lower, std::span<const Real> entry_upper,
-    std::span<const Real> lower, std::span<const Real> upper, Real cutoff);
+    std::span<const Real> lower, std::span<const Real> upper, Real cutoff,
+    std::span<const InheritedBounds::WideBound> reduced_cost = {});
 
 /// Create two child nodes by branching on variable branch_var with value branch_val.
 /// Left child: x_j <= floor(branch_val), right child: x_j >= ceil(branch_val).

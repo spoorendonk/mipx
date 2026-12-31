@@ -176,6 +176,186 @@ void MipSolver::NodeRun::explainNodeBounds(DomainPropagator& dp) {
     explainClauseBounds(node_scratch.clause_trail, dp);
 }
 
+void MipSolver::NodeRun::learnPropagationConflict(const DomainPropagator& dp, bool learn_nogood,
+                                                  DeferredFixings* fixings) {
+    const bool learn_clause = learn_nogood && use_bound_conflicts && learns;
+    if (s.learnBoundConflict(node.bound_changes, dp, node_scratch, learn_clause, deferred_conflicts,
+                             fixings) ||
+        !learn_nogood) {
+        return;
+    }
+    if (learn_clause && !node.bound_changes.empty()) {
+        if (s.conflict_replay_enabled_ && node.inherited_bounds && dp.boundReasons() != nullptr) {
+            const auto contradiction = dp.boundReasons()->contradiction();
+            if (contradiction && contradiction->scope.node_local &&
+                contradiction->source != BoundReasonSource::Opaque && replayConflict()) {
+                return;
+            }
+        }
+        ++(deferred_conflicts != nullptr ? deferred_conflicts->stats : s.conflict_stats_)
+              .bound_conflict_fallbacks;
+    }
+    learnPathConflict();
+}
+
+bool MipSolver::NodeRun::replayConflict() {
+    auto& conflict_stats =
+        deferred_conflicts != nullptr ? deferred_conflicts->stats : s.conflict_stats_;
+    auto& stats = conflict_stats.replays;
+    auto& propagator = node_scratch.replay_propagator;
+    if (!propagator) {
+        propagator = std::make_unique<DomainPropagator>();
+        s.loadTreeDomain(*propagator, true);
+    }
+    DomainPropagator& dp = *propagator;
+    dp.setImplicationGraph(s.implication_graph_.numImplications() > 0 ? &s.implication_graph_
+                                                                      : nullptr);
+    dp.setCliqueTable(s.cliquePropagationActive() ? &s.clique_table_ : nullptr);
+    dp.setIncrementalCliques(node_cliques);
+    dp.setObjectiveCutoff(nullptr, kInf);
+    s.attachObjectiveCutoff(dp, incumbent_snapshot);
+
+    dp.pushCheckpoint();
+    dp.setReasonLevel(node.depth);
+    s.objective_cutoff_bounds_.explain(dp, current_lower, current_upper);
+    for (const auto& [col, bound, is_upper, level] : node.bound_changes) {
+        if (level > 0) {
+            dp.setBranchBound(col, is_upper, bound, level);
+        }
+    }
+    const auto pass = propagateReplay(dp);
+    ++stats.tried;
+    stats.not_repeated += !pass.failed;
+    stats.limited += pass.limited;
+    stats.row_visits += pass.row_visits;
+    stats.clause_literals += pass.clause_literals;
+    if (s.countsConflictWork()) {
+        conflict_stats.bound_literal_checks += pass.clause_literals;
+    }
+    if (pass.conflict) {
+        ++stats.learned;
+        stats.literals -= conflict_stats.bound_conflict_literals;
+        stats.path_literals -= conflict_stats.bound_conflict_path_literals;
+        s.publishBoundConflict(node.bound_changes, *pass.conflict, deferred_conflicts);
+        stats.literals += conflict_stats.bound_conflict_literals;
+        stats.path_literals += conflict_stats.bound_conflict_path_literals;
+    } else if (!pass.failed && !pass.limited && marks_reduced_costs) {
+        // Would the conflict come up if these bounds had a reason? Only a count,
+        // so it leaves no trace in the work that the back-off goes by.
+        dp.countReasonWork(nullptr);
+        const auto changes = dp.numChanges();
+        const auto set = [&](const InheritedBounds::WideBound& bound) {
+            const auto col = static_cast<Index>(bound.code / 2);
+            const bool is_upper = bound.code % 2 != 0;
+            dp.setBound(col, is_upper ? -kInf : bound.value, is_upper ? bound.value : kInf);
+        };
+        for (const auto* list = node.inherited_bounds.get(); list != nullptr;
+             list = list->parent.get()) {
+            std::ranges::for_each(list->reduced_cost, set);
+        }
+        std::ranges::for_each(reduced_cost_bounds, set);
+        stats.with_reduced_costs += dp.numChanges() > changes && propagateReplay(dp).failed;
+        dp.countReasonWork(s.countsConflictWork() ? &s.reason_work_ : nullptr);
+    }
+    dp.popCheckpoint();
+    return pass.conflict.has_value();
+}
+
+MipSolver::NodeRun::ReplayPass MipSolver::NodeRun::propagateReplay(DomainPropagator& dp) const {
+    ReplayPass pass;
+    const auto& trail = *dp.boundReasons();
+    const auto fail = [&](std::optional<LearnedBoundConflict> conflict) {
+        pass.failed = true;
+        pass.conflict = std::move(conflict);
+        return pass;
+    };
+    // The limit of a propagation after the LP. A clause is charged as the rows
+    // that hold as many entries.
+    const auto rows = std::max<std::int64_t>(s.problem_.num_rows, 1);
+    auto visits_left = static_cast<Int>(std::min<std::int64_t>(
+        DomainPropagator::kMaxRowRounds * rows, std::numeric_limits<Int>::max()));
+    const auto row_length = s.meanRowLength();
+    std::uint64_t uncharged = 0;
+    std::vector<BoundReasonId> supports;
+    while (true) {
+        // The bounds that were just set may already cross.
+        if (trail.contradiction()) {
+            return fail(analyzeBoundConflict(trail));
+        }
+        const Int before = visits_left;
+        const bool feasible = dp.propagateWithRowBudget(visits_left);
+        pass.row_visits += static_cast<std::uint64_t>(before - visits_left);
+        if (!feasible) {
+            return fail(analyzeBoundConflict(trail));
+        }
+        // A clause that tightened a bound at an ancestor left it to this node
+        // without a reason, so the replay reads the clauses itself.
+        const auto changes = dp.numChanges();
+        for (const auto& clause : s.readableConflictPool(deferred_conflicts)) {
+            if (visits_left <= 0) {
+                pass.limited = true;
+                return pass;
+            }
+            if (!clause.bound_scope) {
+                continue;
+            }
+            std::uint64_t literals = 0;
+            const auto inference = evaluateBoundConflict(
+                clause.literals, *clause.bound_scope, dp.lowerBounds(), dp.upperBounds(),
+                s.problem_.col_type, conflict_cutoff, &literals);
+            pass.clause_literals += literals;
+            uncharged += literals;
+            visits_left -= static_cast<Int>(uncharged / row_length);
+            uncharged %= row_length;
+            if (!inference) {
+                continue;
+            }
+            supports.clear();
+            for (const auto& part : {inference->antecedents_before, inference->antecedents_after}) {
+                for (const auto& premise : part) {
+                    supports.push_back(
+                        trail.explaining(premise.variable, premise.is_upper, premise.bound));
+                }
+            }
+            if (std::ranges::contains(supports, kNoBoundReason)) {
+                continue;  // It holds only within a tolerance.
+            }
+            if (!inference->tightening) {
+                return fail(
+                    analyzeBoundConflict(trail, BoundReasonSupports(supports), inference->scope));
+            }
+            dp.setExplainedBound(*inference->tightening, BoundReasonSource::LearnedClause, supports,
+                                 inference->scope);
+            if (trail.contradiction()) {
+                return fail(analyzeBoundConflict(trail));
+            }
+        }
+        if (visits_left <= 0) {
+            pass.limited = true;
+            return pass;
+        }
+        if (dp.numChanges() == changes) {
+            return pass;
+        }
+    }
+}
+
+void MipSolver::NodeRun::markReducedCostBounds(Index col) {
+    if (!marks_reduced_costs) {
+        return;
+    }
+    Real lower = 0.0;
+    Real upper = 0.0;
+    lp.getColBounds(col, lower, upper);
+    const auto code = 2 * static_cast<std::uint32_t>(col);
+    if (current_lower[col] > lower) {
+        reduced_cost_bounds.push_back({code, current_lower[col]});
+    }
+    if (current_upper[col] < upper) {
+        reduced_cost_bounds.push_back({code + 1, current_upper[col]});
+    }
+}
+
 void MipSolver::NodeRun::deferFixings(DomainPropagator& dp, DeferredFixings& deferred_fixings,
                                       std::vector<Real> duals, std::span<const Index> columns) {
     if (!explain_bounds) {
@@ -370,9 +550,10 @@ BnbNode MipSolver::NodeRun::solvedNode() {
     }
     solved_node.local_cuts = std::move(node_local_cuts);
     if (s.inherit_bounds_) {
-        solved_node.inherited_bounds = boundsForChildren(
-            s.problem_, std::move(solved_node.inherited_bounds), node_scratch.entry_lower,
-            node_scratch.entry_upper, current_lower, current_upper, fallback_cutoff);
+        solved_node.inherited_bounds =
+            boundsForChildren(s.problem_, std::move(solved_node.inherited_bounds),
+                              node_scratch.entry_lower, node_scratch.entry_upper, current_lower,
+                              current_upper, fallback_cutoff, reduced_cost_bounds);
     }
     return solved_node;
 }
@@ -804,8 +985,7 @@ bool MipSolver::NodeRun::propagateBeforeLp() {
         ++node_stats.pre_lp_propagation_calls;
         if (!feasible) {
             if (use_conflicts) {
-                s.learnPropagationConflict(node.bound_changes, *propagator, node_scratch,
-                                           fallback_scope, prune_pre_lp, deferred_conflicts);
+                learnPropagationConflict(*propagator, prune_pre_lp);
             }
             if (prune_pre_lp) {
                 ++node_stats.pre_lp_propagation_pruned;
@@ -1124,8 +1304,7 @@ bool MipSolver::NodeRun::presolveInTree() {
             ++tree_presolve_delta.infeasible;
             flushTreePresolveStats();
             if (use_conflicts) {
-                s.learnPropagationConflict(node.bound_changes, dp, node_scratch, fallback_scope,
-                                           true, deferred_conflicts);
+                learnPropagationConflict(dp);
             }
             return false;
         }
@@ -1202,6 +1381,7 @@ bool MipSolver::NodeRun::presolveInTree() {
             // Register every touched column even on the infeasible path, so
             // the next node's restore loop puts these bounds back.
             for (Index j : rc_tightened) {
+                markReducedCostBounds(j);
                 lp.setColBounds(j, current_lower[j], current_upper[j]);
                 touched_vars.push_back(j);
                 ++rc_tight;
@@ -1227,9 +1407,7 @@ bool MipSolver::NodeRun::presolveInTree() {
                     ++tree_presolve_delta.infeasible;
                     flushTreePresolveStats();
                     if (use_conflicts) {
-                        s.learnPropagationConflict(node.bound_changes, dp, node_scratch,
-                                                   fallback_scope, true, deferred_conflicts,
-                                                   &fixings);
+                        learnPropagationConflict(dp, true, &fixings);
                     }
                     return false;
                 }
@@ -1343,6 +1521,7 @@ bool MipSolver::NodeRun::fixByReducedCosts() {
         // Register every touched column even on the infeasible path, so the
         // next node's restore loop puts these bounds back.
         for (Index j : rc_local_tightened) {
+            markReducedCostBounds(j);
             lp.setColBounds(j, current_lower[j], current_upper[j]);
             touched_vars.push_back(j);
         }
@@ -1370,8 +1549,7 @@ bool MipSolver::NodeRun::fixByReducedCosts() {
             if (!propagateChild(rc_dp)) {
                 flushRcStats();
                 if (use_conflicts) {
-                    s.learnPropagationConflict(node.bound_changes, rc_dp, node_scratch,
-                                               fallback_scope, true, deferred_conflicts, &fixings);
+                    learnPropagationConflict(rc_dp, true, &fixings);
                 }
                 return false;
             }

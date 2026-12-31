@@ -720,6 +720,7 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.rc_bounds_explained == e.rc_bounds_explained);
     CHECK(c.rc_bounds_unexplained == e.rc_bounds_unexplained);
     CHECK(c.bound_conflict_fallbacks == e.bound_conflict_fallbacks);
+    CHECK((c.replays == e.replays));
     CHECK(c.ray_shortened == e.ray_shortened);
     CHECK(c.ray_literals_dropped == e.ray_literals_dropped);
     CHECK(c.lp_cutoff_proofs_learned == e.lp_cutoff_proofs_learned);

@@ -451,6 +451,10 @@ Conflicts and restarts in the tree (MIP):
                                           Serial tree (default off)
   --[no-]bound-conflict-learning          Learn 1-UIP conflicts of bound changes. More than one
                                           thread needs --parallel-conflicts (default on)
+  --[no-]conflict-replay                  Propagate a failed node again without the bounds of
+                                          --inherit-bounds, if no 1-UIP conflict can be learned with
+                                          them. More than one thread needs --parallel-conflicts
+                                          (default off)
   --[no-]conflict-ray-shortening          Shorten conflicts with the LP's infeasibility proof
                                           (default off)
   --[no-]conflict-lp-proofs               Learn from LP proofs of infeasibility and cutoff. Serial

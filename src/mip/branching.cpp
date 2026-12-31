@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -758,10 +759,15 @@ void InheritedBounds::add(std::uint32_t code, Real value) {
 std::shared_ptr<const InheritedBounds> boundsForChildren(
     const LpProblem& problem, std::shared_ptr<const InheritedBounds> parent,
     std::span<const Real> entry_lower, std::span<const Real> entry_upper,
-    std::span<const Real> lower, std::span<const Real> upper, Real cutoff) {
+    std::span<const Real> lower, std::span<const Real> upper, Real cutoff,
+    std::span<const InheritedBounds::WideBound> reduced_cost) {
+    const auto inherits = [&](std::size_t col) {
+        return problem.col_type[col] == VarType::Integer ||
+               problem.col_type[col] == VarType::Binary;
+    };
     std::vector<std::uint32_t> tightened;  // InheritedBounds::Bound's codes.
     for (Index j = 0; j < problem.num_cols; ++j) {
-        if (problem.col_type[j] != VarType::Integer && problem.col_type[j] != VarType::Binary) {
+        if (!inherits(j)) {
             continue;
         }
         const auto code = 2 * static_cast<std::uint32_t>(j);
@@ -786,6 +792,8 @@ std::shared_ptr<const InheritedBounds> boundsForChildren(
             // Start a new chain: one list with every bound of the old one.
             for (const auto* list = parent.get(); list != nullptr; list = list->parent.get()) {
                 list->visitOwn([&](std::uint32_t code, Real) { tightened.push_back(code); });
+                found.reduced_cost.insert(found.reduced_cost.end(), list->reduced_cost.begin(),
+                                          list->reduced_cost.end());
             }
             std::ranges::sort(tightened);
             const auto repeated = std::ranges::unique(tightened);
@@ -795,6 +803,8 @@ std::shared_ptr<const InheritedBounds> boundsForChildren(
     for (const auto code : tightened) {
         found.add(code, code % 2 == 0 ? lower[code / 2] : upper[code / 2]);
     }
+    std::ranges::copy_if(reduced_cost, std::back_inserter(found.reduced_cost),
+                         [&](const auto& bound) { return inherits(bound.code / 2); });
     found.bounds.shrink_to_fit();
     found.wide.shrink_to_fit();
     return std::make_shared<const InheritedBounds>(std::move(found));

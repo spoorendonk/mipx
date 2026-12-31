@@ -3048,6 +3048,16 @@ MipResult MipSolver::SolveRun::finish() {
                 static_cast<long long>(s.conflict_stats_.bound_conflict_path_literals),
                 s.conflict_stats_.bound_conflict_fallbacks);
         }
+        if (s.conflict_replay_enabled_) {
+            const auto& replays = s.conflict_stats_.replays;
+            s.log_.log(
+                "Conflict replays: tried=%d learned=%d literals=%lld path_literals=%lld "
+                "not_repeated=%d limited=%d row_visits=%llu clause_literals=%llu\n",
+                replays.tried, replays.learned, static_cast<long long>(replays.literals),
+                static_cast<long long>(replays.path_literals), replays.not_repeated,
+                replays.limited, static_cast<unsigned long long>(replays.row_visits),
+                static_cast<unsigned long long>(replays.clause_literals));
+        }
         if (s.conflict_lp_proofs_enabled_) {
             const auto& bound = s.conflict_stats_.lp_bound_proofs;
             const auto& ray = s.conflict_stats_.lp_ray_proofs;

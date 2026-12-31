@@ -219,6 +219,7 @@ void logConflictBench(const MipSolver& solver, const MipResult& result, const Lp
             static_cast<long long>(stats.back_off_quiet),
             static_cast<long long>(stats.back_off_raised),
             static_cast<long long>(stats.back_off_reset));
+    log.log("Conflict bench replays: with_reduced_costs=%d\n", stats.replays.with_reduced_costs);
 }
 
 void logRapidBench(const MipSolver& solver, const MipResult& result, Logger& log) {

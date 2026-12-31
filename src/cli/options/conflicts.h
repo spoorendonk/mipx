@@ -34,6 +34,13 @@ struct ConflictOptions : OptionGroup {
          "--parallel-conflicts"},
         &MipSolver::getBoundConflictLearningEnabled,
         &MipSolver::setBoundConflictLearningEnabled};
+    Option<bool> conflict_replay{
+        *this,
+        {"--[no-]conflict-replay",
+         "Propagate a failed node again without the bounds of --inherit-bounds, if no 1-UIP "
+         "conflict can be learned with them. More than one thread needs --parallel-conflicts"},
+        false,
+        &MipSolver::setConflictReplayEnabled};
     Option<bool> conflict_ray_shortening{
         *this,
         {"--[no-]conflict-ray-shortening", "Shorten conflicts with the LP's infeasibility proof"},

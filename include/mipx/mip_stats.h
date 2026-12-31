@@ -240,6 +240,39 @@ struct MipConflictStats {
     std::int64_t bound_conflict_path_literals = 0;
     /// Propagation conflicts without such a clause, learned as the whole path.
     Int bound_conflict_fallbacks = 0;
+    /// With MipSolver::setConflictReplayEnabled(): the conflicts propagated again
+    /// from the bounds that have a reason.
+    struct Replays {
+        Int tried = 0;
+        /// Those that gave a bound conflict, also in bound_conflicts_learned.
+        Int learned = 0;
+        /// The literals of these, and those that their branching paths have.
+        std::int64_t literals = 0;
+        std::int64_t path_literals = 0;
+        /// Those that did not come up again, and of these the ones that the work
+        /// limit stopped.
+        Int not_repeated = 0;
+        Int limited = 0;
+        /// With MipSolver::setConflictBenchStats(): those that came up only with
+        /// the bounds that reduced-cost fixing had set, here or at an ancestor.
+        Int with_reduced_costs = 0;
+        std::uint64_t row_visits = 0;
+        std::uint64_t clause_literals = 0;
+
+        Replays& operator+=(const Replays& other) {
+            tried += other.tried;
+            learned += other.learned;
+            literals += other.literals;
+            path_literals += other.path_literals;
+            not_repeated += other.not_repeated;
+            limited += other.limited;
+            with_reduced_costs += other.with_reduced_costs;
+            row_visits += other.row_visits;
+            clause_literals += other.clause_literals;
+            return *this;
+        }
+        bool operator==(const Replays&) const = default;
+    } replays;
     Int bound_conflict_subsumed = 0;
     Int bound_conflict_tightenings = 0;
     Int bound_conflict_cutoffs = 0;

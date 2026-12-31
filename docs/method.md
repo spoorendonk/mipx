@@ -461,6 +461,7 @@ $$
 |---|---|---|
 | `--conflicts` | on | on, off |
 | `--bound-conflict-learning` | on | on, off |
+| `--conflict-replay` | off | on, off: where a conflict rests on a bound of `--inherit-bounds`, propagate the node again without those and learn from that |
 | `--conflict-ray-shortening` | off | on, off |
 | `--conflict-back-off` | off | on, off: learn at fewer nodes while conflicts prune and tighten little |
 | `--conflict-lp-proofs` | off | on, off |

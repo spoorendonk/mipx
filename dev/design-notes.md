@@ -58,7 +58,8 @@ Opt-in, and without effect on several threads unless the entry says otherwise:
   `--reconvergence-cuts` tightens bounds, and the conflicts that
   `--systematic-probing`, `--root-rapid-learning` and `--root-lp-lookahead` find at
   the root save time (their bounds are kept). `--conflict-lp-proofs`,
-  `--conflict-ray-shortening` and `--conflict-activity-branching` do work with it
+  `--conflict-ray-shortening`, `--conflict-replay` (the worker propagates again in
+  a domain of its own) and `--conflict-activity-branching` do work with it
   (the workers read the scores of the last from their snapshot);
 - restarts, which save time by a smaller tree: `--conflict-restart-threshold`,
   `--geometric-restarts`, `--incumbent-guided-restarts`,

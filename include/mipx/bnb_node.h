@@ -39,6 +39,9 @@ struct InheritedBounds {
 
     std::vector<Bound> bounds;
     std::vector<WideBound> wide;
+    /// Those of them that reduced-cost fixing set, with the value it gave, for
+    /// the counts of MipConflictStats::Replays. Empty without the counts.
+    std::vector<WideBound> reduced_cost;
     Real cutoff = kInf;
     std::shared_ptr<const InheritedBounds> parent;
     Int links = 1;

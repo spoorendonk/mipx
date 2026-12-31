@@ -270,57 +270,56 @@ bool MipSolver::learnCliqueConflict(const std::vector<BranchDecision>& path,
     return true;
 }
 
-void MipSolver::learnPropagationConflict(const std::vector<BranchDecision>& path,
-                                         const DomainPropagator& dp, NodeScratch& scratch,
-                                         std::optional<BoundReasonScope> fallback_scope,
-                                         bool learn_nogood, DeferredConflicts* deferred,
-                                         DeferredFixings* fixings) {
-    const bool learn_clause =
-        learn_nogood && boundConflictLearningActive() && !conflict_back_off_.quiet;
+bool MipSolver::learnBoundConflict(const std::vector<BranchDecision>& path,
+                                   const DomainPropagator& dp, NodeScratch& scratch,
+                                   bool learn_clause, DeferredConflicts* deferred,
+                                   DeferredFixings* fixings) {
     const bool derive_cut = scratch.reconvergence_model != nullptr;
-    if ((learn_clause || derive_cut) && dp.boundReasons() != nullptr) {
-        if (fixings != nullptr) {
-            explainFixings(*fixings, deferred != nullptr ? deferred->stats : conflict_stats_);
-        }
-        if (auto learned = analyzeBoundConflict(*dp.boundReasons(), derive_cut)) {
-            if (derive_cut) {
-                auto& pool = scratch.reconvergence_pool;
-                if (auto cut = checkedReconvergenceCut(learned->reconvergence,
-                                                       *scratch.reconvergence_model)) {
-                    const auto identical = [&](Index i) {
-                        const auto& prior = pool[i];
-                        return prior.indices == cut->indices && prior.values == cut->values &&
-                               prior.upper == cut->upper;
-                    };
-                    if (std::ranges::none_of(std::views::iota(Index{0}, pool.size()), identical)) {
-                        pool.addCut(std::move(*cut));
-                    }
-                }
-            }
-            if (learn_clause) {
-                MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
-                ConflictClause clause = acquireConflictClause(deferred);
-                clause.literals.assign(learned->literals.begin(), learned->literals.end());
-                clause.bound_scope = learned->scope;
-                clause.lbd = learned->lbd;
-                stats.bound_conflict_subsumed += static_cast<Int>(learned->removed_literals.size());
-                ++stats.bound_conflicts_learned;
-                stats.bound_conflict_literals += static_cast<std::int64_t>(clause.literals.size());
-                auto path_literals = path;
-                coalesceConflictPath(path_literals);
-                stats.bound_conflict_path_literals +=
-                    static_cast<std::int64_t>(path_literals.size());
-                publishConflict(std::move(clause), ConflictSource::BoundInfeasible, deferred);
-                return;
+    if (!(learn_clause || derive_cut) || dp.boundReasons() == nullptr) {
+        return false;
+    }
+    if (fixings != nullptr) {
+        explainFixings(*fixings, deferred != nullptr ? deferred->stats : conflict_stats_);
+    }
+    const auto learned = analyzeBoundConflict(*dp.boundReasons(), derive_cut);
+    if (!learned) {
+        return false;
+    }
+    if (derive_cut) {
+        auto& pool = scratch.reconvergence_pool;
+        if (auto cut =
+                checkedReconvergenceCut(learned->reconvergence, *scratch.reconvergence_model)) {
+            const auto identical = [&](Index i) {
+                const auto& prior = pool[i];
+                return prior.indices == cut->indices && prior.values == cut->values &&
+                       prior.upper == cut->upper;
+            };
+            if (std::ranges::none_of(std::views::iota(Index{0}, pool.size()), identical)) {
+                pool.addCut(std::move(*cut));
             }
         }
     }
-    if (learn_nogood) {
-        if (learn_clause && !path.empty()) {
-            ++(deferred != nullptr ? deferred->stats : conflict_stats_).bound_conflict_fallbacks;
-        }
-        learnConflictFromNode(path, false, nullptr, nullptr, {}, fallback_scope, deferred);
+    if (learn_clause) {
+        publishBoundConflict(path, *learned, deferred);
     }
+    return learn_clause;
+}
+
+void MipSolver::publishBoundConflict(const std::vector<BranchDecision>& path,
+                                     const LearnedBoundConflict& learned,
+                                     DeferredConflicts* deferred) {
+    MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
+    ConflictClause clause = acquireConflictClause(deferred);
+    clause.literals.assign(learned.literals.begin(), learned.literals.end());
+    clause.bound_scope = learned.scope;
+    clause.lbd = learned.lbd;
+    stats.bound_conflict_subsumed += static_cast<Int>(learned.removed_literals.size());
+    ++stats.bound_conflicts_learned;
+    stats.bound_conflict_literals += static_cast<std::int64_t>(clause.literals.size());
+    auto path_literals = path;
+    coalesceConflictPath(path_literals);
+    stats.bound_conflict_path_literals += static_cast<std::int64_t>(path_literals.size());
+    publishConflict(std::move(clause), ConflictSource::BoundInfeasible, deferred);
 }
 
 bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
@@ -620,8 +619,7 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
     // propagators on subsequent bound changes belongs to #119.
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     const auto& pool = readableConflictPool(deferred);
-    auto* const literal_checks =
-        conflict_bench_stats_ || conflictBackOffActive() ? &stats.bound_literal_checks : nullptr;
+    auto* const literal_checks = countsConflictWork() ? &stats.bound_literal_checks : nullptr;
     for (std::size_t index = 0; index < pool.size(); ++index) {
         const ConflictClause& clause = pool[index];
         if (!clause.bound_scope) {
@@ -668,13 +666,18 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
     return true;
 }
 
+std::uint64_t MipSolver::conflictWork() const {
+    return recordedReasonWork() + conflict_stats_.bound_literal_checks +
+           conflict_stats_.replays.row_visits * meanRowLength();
+}
+
 void MipSolver::updateConflictBackOff() {
     // Settled with the window on swath3, gmu-35-40 and neos17 (#1174).
     constexpr std::int64_t kWindowGives = 20;
     constexpr Int kMaxInterval = 64;
 
     auto& state = conflict_back_off_;
-    const std::uint64_t work = recordedReasonWork() + conflict_stats_.bound_literal_checks;
+    const std::uint64_t work = conflictWork();
     const auto gives = static_cast<std::int64_t>(conflict_stats_.pruned) +
                        static_cast<std::int64_t>(conflict_stats_.bound_conflict_tightenings);
     const bool useful = gives - state.gives_mark >= kWindowGives;
@@ -742,6 +745,7 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.rc_bounds_explained += delta.rc_bounds_explained;
     s.rc_bounds_unexplained += delta.rc_bounds_unexplained;
     s.bound_conflict_fallbacks += delta.bound_conflict_fallbacks;
+    s.replays += delta.replays;
     s.ray_path_literals += delta.ray_path_literals;
     s.ray_tightenings += delta.ray_tightenings;
     s.watch_candidates += delta.watch_candidates;

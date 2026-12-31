@@ -714,6 +714,12 @@ public:
     /// their path in the branching scores. No effect with more than one thread.
     /// Off by default.
     void setConflictBackOffEnabled(bool enabled) { conflict_back_off_enabled_ = enabled; }
+    /// Where a propagation conflict rests on a bound inherited from an ancestor
+    /// (setInheritBoundsEnabled), which has no reason, propagate the node again
+    /// from its branching and the learned conflicts alone, and learn from that
+    /// conflict. Needs setBoundConflictLearningEnabled and, with more than one
+    /// thread, setParallelConflicts. Off by default.
+    void setConflictReplayEnabled(bool enabled) { conflict_replay_enabled_ = enabled; }
     /// Collect extra comparison counters for serial conflict benchmarks.
     void setConflictBenchStats(bool enabled) { conflict_bench_stats_ = enabled; }
     /// Emit phase and search observations for verbose serial rapid-learning benchmarks.
@@ -1424,6 +1430,8 @@ private:
         std::vector<Index> pre_lp_columns;
         /// Propagates the sides of strong-branch probes (#921), without reasons.
         std::unique_ptr<DomainPropagator> probe_propagator;
+        /// Propagates failed nodes again (setConflictReplayEnabled), with reasons.
+        std::unique_ptr<DomainPropagator> replay_propagator;
         std::vector<MipBranchInferenceStats>* branch_inference = nullptr;
         std::span<MipBranchInferenceStats> branch_inference_history;
         std::span<MipBranchCutoffStats> branch_cutoff_history;
@@ -1708,11 +1716,13 @@ private:
                              const ClauseBoundTrail& trail, std::optional<BoundReasonScope> scope,
                              DeferredConflicts* deferred);
     void findCliqueSeeds();
-    void learnPropagationConflict(const std::vector<BranchDecision>& path,
-                                  const DomainPropagator& dp, NodeScratch& scratch,
-                                  std::optional<BoundReasonScope> fallback_scope,
-                                  bool learn_nogood = true, DeferredConflicts* deferred = nullptr,
-                                  DeferredFixings* fixings = nullptr);
+    /// Analyse the contradiction in dp, for a reconvergence cut if those are on
+    /// and, with learn_clause, for a bound conflict. True if it learned one.
+    bool learnBoundConflict(const std::vector<BranchDecision>& path, const DomainPropagator& dp,
+                            NodeScratch& scratch, bool learn_clause, DeferredConflicts* deferred,
+                            DeferredFixings* fixings);
+    void publishBoundConflict(const std::vector<BranchDecision>& path,
+                              const LearnedBoundConflict& learned, DeferredConflicts* deferred);
     /// The trail of the fixings' propagator, once they have their reasons.
     static const BoundReasonTrail& explainFixings(DeferredFixings& fixings,
                                                   MipConflictStats& stats);
@@ -1784,6 +1794,20 @@ private:
     [[nodiscard]] bool conflictBackOffActive() const {
         return conflict_back_off_enabled_ && conflicts_enabled_ && num_threads_ <= 1;
     }
+    /// reason_work_ and MipConflictStats::bound_literal_checks are kept.
+    [[nodiscard]] bool countsConflictWork() const {
+        return conflict_bench_stats_ || conflictBackOffActive();
+    }
+    /// The entries of the model's mean row, at least 1: what a row visit of a
+    /// conflict replay is worth in literals.
+    [[nodiscard]] std::uint64_t meanRowLength() const {
+        const auto rows = std::max<std::int64_t>(problem_.num_rows, 1);
+        return static_cast<std::uint64_t>(
+            std::max<std::int64_t>(problem_.matrix.numNonzeros() / rows, 1));
+    }
+    /// The work on conflicts so far, for the back-off. A node's own row visits
+    /// are needed anyway, those of a replay only to learn.
+    [[nodiscard]] std::uint64_t conflictWork() const;
     /// The back-off's decision for the serial tree's next node.
     void updateConflictBackOff();
     [[nodiscard]] std::uint64_t recordedReasonWork() const {
@@ -1861,7 +1885,7 @@ private:
     /// the bounds that the root fixed against its incumbent under that cutoff.
     void loadTreeDomain(DomainPropagator& dp, bool record_reasons) const {
         dp.load(problem_, record_reasons);
-        const bool counts = conflict_bench_stats_ || conflictBackOffActive();
+        const bool counts = countsConflictWork();
         dp.countReasonWork(counts ? &reason_work_ : nullptr);
         if (record_reasons && counts) {
             reason_work_.loads.fetch_add(1, std::memory_order_relaxed);
@@ -2316,6 +2340,7 @@ private:
     bool conflict_watches_enabled_ = false;
     bool conflict_bench_stats_ = false;
     bool conflict_back_off_enabled_ = false;
+    bool conflict_replay_enabled_ = false;
     bool rapid_learning_bench_stats_ = false;
     bool bound_reasons_enabled_ = false;
     // On since #1108, as one package with the probing until the best column is

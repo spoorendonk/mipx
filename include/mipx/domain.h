@@ -190,6 +190,9 @@ public:
     /// Get variable bounds.
     [[nodiscard]] Real getLower(Index col) const;
     [[nodiscard]] Real getUpper(Index col) const;
+    /// Those of all columns.
+    [[nodiscard]] std::span<const Real> lowerBounds() const { return lower_; }
+    [[nodiscard]] std::span<const Real> upperBounds() const { return upper_; }
 
     /// Run propagation. Returns false if infeasibility detected.
     /// @param max_iterations  Maximum row propagation iterations (0 = the
