@@ -45,9 +45,9 @@ Be terse. No preamble. No filler.
 ## Code Navigation
 
 LSP for symbol questions (clangd needs a configured `build/`), a bounded
-search for strings, then the slice around the hit. `mip_solver.cpp` and
-`presolve.cpp` are each around 10,000 lines, `dual_simplex.cpp` and
-`dual_simplex_pass.cpp` around 5,000: never read them whole.
+search for strings, then the slice around the hit. `presolve.cpp` is around
+10,000 lines; `dual_simplex.cpp`, `dual_simplex_pass.cpp`, `lu.cpp` and
+`mip_solver.cpp` are around 5,000 each: never read them whole.
 
 ## Workflow
 

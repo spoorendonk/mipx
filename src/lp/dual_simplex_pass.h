@@ -22,6 +22,18 @@ inline Status stoppedStatus(const Deadline& deadline) {
     return deadline.remainingSeconds() == 0.0 ? Status::TimeLimit : Status::IterLimit;
 }
 
+// The packed row entries that the ratio test leaves for the dual update. They
+// outlive the pass, one set a thread, so that a short solve allocates nothing.
+struct RowUpdateScratch {
+    std::vector<Index> rc_upd_var;
+    std::vector<Real> rc_upd_alpha;
+
+    static RowUpdateScratch& ofThread() {
+        static thread_local RowUpdateScratch buffers;
+        return buffers;
+    }
+};
+
 // Lives for one call of solveFromCurrentBasis(). `s` is the solver, whose
 // members the pass reads and writes; what is declared here ends with the pass.
 struct DualSimplexSolver::Pass {
@@ -39,6 +51,54 @@ struct DualSimplexSolver::Pass {
     }
 
     LpResult run();
+
+    // What the main loop does after a phase.
+    enum class Flow : std::uint8_t {
+        Go,     // on to the next phase
+        Again,  // the next iteration
+        Stop,   // leave the loop, status_ is set
+    };
+
+    // What one iteration's phases hand on. A phase copies what it reads into
+    // locals: the compiler could not tell a member from an entry of the arrays
+    // that the loops write, and would load it again each time.
+    struct Pivot {
+        double iter_lu_work_start{};       // from beginIteration()
+        double iter_work_start{};          // from beginIteration()
+        Int current_pinf_count{};          // from chooseLeavingRow()
+        Index leaving_row{};               // from chooseLeavingRow()
+        bool rechecking{};                 // from chooseLeavingRow()
+        Index entering_p{};                // from choosePrimalEntering()
+        Real td{};                         // from choosePrimalEntering()
+        Real worst_rc{};                   // from choosePrimalEntering()
+        Real delta_dir{};                  // from choosePrimalLeaving()
+        Real entering_bound_step{};        // from choosePrimalLeaving()
+        Index leaving_row_p{};             // from choosePrimalLeaving()
+        Real min_step{};                   // from choosePrimalLeaving()
+        bool repair_pivot_p{};             // from choosePrimalLeaving()
+        Index leaving_var_p{};             // from takePrimalStep()
+        Real pivot_elem{};                 // from takePrimalStep()
+        bool primal_step_degenerate{};     // from takePrimalStep()
+        Real leaving_lb{};                 // from solvePivotRow()
+        Real leaving_ub{};                 // from solvePivotRow()
+        Real leaving_val{};                // from solvePivotRow()
+        Index leaving_var{};               // from solvePivotRow()
+        Real sigma{};                      // from solvePivotRow()
+        Real alpha_entering{};             // from chooseEnteringColumn()
+        Index entering_var{};              // from chooseEnteringColumn()
+        bool has_flips{};                  // from chooseEnteringColumn()
+        Index rc_upd_count{};              // from chooseEnteringColumn()
+        bool rc_upd_packed{};              // from chooseEnteringColumn()
+        bool repair_pivot{};               // from chooseEnteringColumn()
+        Real target{};                     // from chooseEnteringColumn()
+        bool use_sparse_candidate_scan{};  // from chooseEnteringColumn()
+        bool zero_dual_step{};             // from chooseEnteringColumn()
+        Real pivot_element{};              // from solvePivotColumn()
+        Real theta_p{};                    // from updatePrimals()
+        Index clamped_row{};               // from updateWeights()
+    } pivot;
+
+    RowUpdateScratch& scratch = RowUpdateScratch::ofThread();
 
     // ---- start() ----
     bool kept_start{};
@@ -474,6 +534,48 @@ struct DualSimplexSolver::Pass {
     void syncCutoffEstimate();
     bool cutoffProved();
     void startLoop();
+
+    // ---- each iteration ----
+    bool use_dual_perturbation{};
+    Real reducedCostForPricing(Index k);
+    const Real* lower_perturb{};
+    const Real* upper_perturb{};
+    Real lowerBoundFast(Index k);
+    Real upperBoundFast(Index k);
+    bool reachEnters(Index k, Real rc);
+    void rebuildRowBounds();
+    bool rowBoundsLive();
+    void refreshRowBounds(Index r);
+    Real* liveRowX();
+    // The numerator of CHUZR's score: the squared violation, or 0 for a
+    // row within its tolerance, by the same branches scoreRow used (#561).
+    // Selected by bit masks, not branches: the infeasibility update
+    // stores it for every row it visits, where a branch on the row's
+    // status mispredicts, and GCC turns ?: on doubles back into branches
+    // (fit2p: +13% cycles). A masked-out operand, an infinite bound's
+    // included, contributes +0.0, as the branches' 0.0 did.
+    Real row_tol{};
+    void refreshRowX(Index r);
+    void rebuildInfeasibleSet();
+    void updateRowsInfeasibility(std::span<const Index> rows);
+    void noteShortRows(std::span<const Index> rows);
+    Flow beginIteration();
+    void samplePerturbations();
+    void chooseLeavingRow();
+    Flow choosePrimalEntering();
+    Flow guardPrimalStall();
+    Flow choosePrimalLeaving();
+    Flow takePrimalStep();
+    Flow pivotPrimal();
+    Flow solvePivotRow();
+    Flow chooseEnteringColumn();
+    Flow solvePivotColumn();
+    void updatePrimals();
+    void updateDuals();
+    void updateWeights();
+    Flow updateFactors();
+    Flow iterate();
+    Flow iteratePrimal();
 
     // ---- the pass ----
     LpResult finish();

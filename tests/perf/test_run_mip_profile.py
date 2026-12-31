@@ -38,6 +38,20 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lapWork(ActualWorkStats::Pricing);
     rest();
 }
+
+Flow DualSimplexSolver::Pass::solveRow() {
+    lapWork(ActualWorkStats::RowSolve);
+    return rest();
+}
+
+Flow DualSimplexSolver::Pass::iterate() {
+    rest();
+    solveRow();
+    if (const Flow flow = refactorize(); flow != Flow::Go) {
+        return flow;
+    }
+    return Flow::Go;
+}
 """
 
 LAPS = {"dual_simplex.cpp": report.LapLines(SIMPLEX)}
@@ -120,6 +134,15 @@ def test_a_system_library_is_one_frame_by_its_file_name() -> None:
 )
 def test_a_line_has_the_phase_of_the_next_mark_in_its_block(line: int, phase: str | None) -> None:
     assert report.LapLines(SIMPLEX).phase(line) == phase
+
+
+@pytest.mark.parametrize(("line", "phase"), [(23, "RowSolve"), (24, "Rebuild"), (25, None)])
+def test_a_line_past_the_last_mark_has_the_phase_of_the_next_call(
+    line: int, phase: str | None
+) -> None:
+    laps = report.LapLines(SIMPLEX)
+    assert laps.phase(19) is None  # solveRow's return: its caller decides
+    assert laps.phase(line) == phase
 
 
 def test_every_mark_in_the_solver_has_a_phase() -> None:

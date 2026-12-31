@@ -10,7 +10,9 @@ Two splits of the same samples:
 
 mipx's simplex phases are those of its actual-work clock: the SIMPLEX files mark
 the end of a phase with lapWork(phase), so a line belongs to the first mark
-after it. This reads the checkout's source, which must be the one profiled.
+after it. A line past its function's last mark belongs to the next function with
+one that the caller runs. This reads the checkout's source, which must be the
+one profiled.
 
 A share is of a solve's cycles, not of its samples: the samples are not evenly
 spaced (profile_sampler.c), and code that makes system calls gets more of them.
@@ -177,7 +179,8 @@ class LapLines:
 
     _LAP = re.compile(r"\blapWork\(ActualWorkStats::(\w+)\)")
     _LAMBDA = re.compile(r"^( +)(?:const )?auto&? \w+ = \[.*\{$")
-    _FUNCTION = re.compile(r"^[A-Za-z].*\(.*")
+    _FUNCTION = re.compile(r"^[A-Za-z].*?(\w+)\(.*")
+    _CALL = re.compile(r"\b(\w+)\(\)")
 
     def __init__(self, source: str) -> None:
         lines = source.splitlines()
@@ -187,25 +190,41 @@ class LapLines:
             if (match := self._LAP.search(line))
         ]
         self.blocks: list[tuple[int, int]] = []
-        start = 0
+        self.first: dict[str, str] = {}  # a function's first mark
+        self.calls = [
+            (number, match[1])
+            for number, line in enumerate(lines, 1)
+            for match in self._CALL.finditer(line)
+        ]
+        start, name = 0, ""
         open_lambdas: list[tuple[str, int]] = []
         for number, line in enumerate(lines, 1):
-            if self._FUNCTION.match(line):
-                start = number
+            if match := self._FUNCTION.match(line):
+                start, name = number, match[1]
             elif line == "}":
                 self.blocks.append((start, number))
+                if mark := self._mark(start, number):
+                    self.first[name] = mark
             elif match := self._LAMBDA.match(line):
                 open_lambdas.append((match[1], number))
             elif open_lambdas and line.startswith(open_lambdas[-1][0] + "};"):
                 self.blocks.append((open_lambdas.pop()[1], number))
 
+    def _mark(self, start: int, end: int) -> str | None:
+        return next((name for at, name in self.laps if start <= at <= end), None)
+
     def phase(self, line: int) -> str | None:
-        """The first mark after LINE in its own function or lambda, if it has one."""
+        """The first mark after LINE in its own function or lambda, if it has one.
+
+        In one without any mark, the first mark of the next function called."""
         inside = [block for block in self.blocks if block[0] <= line <= block[1]]
         if not inside:
             return None
-        end = min(inside, key=lambda block: block[1] - block[0])[1]
-        return next((name for at, name in self.laps if line <= at <= end), None)
+        start, end = min(inside, key=lambda block: block[1] - block[0])
+        if self._mark(start, end):
+            return self._mark(line, end)
+        called = (name for at, name in self.calls if line < at <= end)
+        return next((self.first[name] for name in called if name in self.first), None)
 
 
 def simplex_laps() -> dict[str, LapLines]:
