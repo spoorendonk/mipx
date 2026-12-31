@@ -15,6 +15,7 @@
 #include <cmath>
 #include <numeric>
 #include <random>
+#include <utility>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
@@ -381,7 +382,10 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
             }
         }
         const Real sign = maximize ? -1.0 : 1.0;
-        for (const bool restart : {false, true}) {
+        // With the root heuristics' full effort the first incumbent is often the
+        // optimum, and a pass then proves it and refreshes nothing (#1167).
+        for (const auto [restart, weak_incumbent] :
+             {std::pair{false, false}, {true, false}, {false, true}, {true, true}}) {
             MipSolver solver;
             solver.setVerbose(false);
             solver.setPresolve(presolve);
@@ -389,9 +393,14 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
             solver.setCutsEnabled(false);
             solver.setCutoffProbing(true);
             solver.setRootRestart(restart);
+            if (weak_incumbent) {
+                solver.setPreRootFeasibilityJumpObjectiveWork(0);
+                solver.setRootSubMipsEnabled(false);
+            }
             solver.load(loaded);
             const auto result = solver.solve();
-            INFO("trial " << trial << ", restart " << restart);
+            INFO("trial " << trial << ", restart " << restart << ", weak incumbent "
+                          << weak_incumbent);
             if (points.empty()) {
                 CHECK(result.status == Status::Infeasible);
                 continue;
@@ -423,8 +432,8 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
         INFO("presolve " << presolve << ", proved " << proved[presolve] << ", refreshed "
                          << refreshed[presolve]);
         CHECK(proved[presolve] > 10);
-        // Only a pass that fixes a column refreshes the root (#772): 9 of the
-        // 400 presolved trials do.
+        // Only a pass that fixes a column refreshes the root (#772): in the
+        // presolved trials 5 do, and 17 with the weak incumbent.
         CHECK(refreshed[presolve] > 5);
     }
 }
