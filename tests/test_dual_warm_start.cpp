@@ -175,10 +175,10 @@ StartRun solveFromNearlyOptimalStart(bool warm_verdict_as_cold,
 
 }  // namespace
 
-TEST_CASE("DualSimplex: a warm optimum the model's units refute is solved again cold",
+TEST_CASE("DualSimplex: a warm optimum the model's units refute is not returned",
           "[dual_simplex][warm_start]") {
-    // The default (#249): the gap fails the check, so the solve starts again
-    // from the slack basis, which puts x0 at the bound its cost asks for.
+    // The default (#249): the gap fails the check, so the solve goes on, here
+    // by the repair, which puts x0 at the bound its cost asks for.
     const auto [result, scaled] = solveFromNearlyOptimalStart(false);
     CHECK(scaled);
     REQUIRE(result.status == Status::Optimal);
@@ -196,40 +196,36 @@ TEST_CASE("DualSimplex: warm_verdict_as_cold keeps a warm optimum as a cold one 
     CHECK(std::abs(result.objective - 1.0) < 1e-9);
 }
 
-TEST_CASE("DualSimplex: warm_repair_refuted repairs a refuted warm optimum from its basis (#1129)",
+TEST_CASE("DualSimplex: a refuted warm optimum is repaired from its basis (#1129)",
           "[dual_simplex][warm_start]") {
     // The gap fails the check. With the final dual tolerance off, as in the
     // tree, the repair turns it on for its own pass, prices x0 in and passes
-    // the check, so no cold start runs. Without the option one does.
-    for (const bool repair : {false, true}) {
-        INFO(repair);
-        DualSimplexSolver solver;
-        solver.setVerbose(false);
-        DualSimplexOptions opts = solver.getOptions();
-        opts.final_dual_tolerance = 0.0;
-        opts.warm_repair_refuted = repair;
-        solver.setOptions(opts);
-        solver.load(nearlyOptimalStartLp());
-        REQUIRE(solver.isScaled());
-        const std::vector<BasisStatus> start{BasisStatus::AtLower, BasisStatus::Basic,
-                                             BasisStatus::AtLower, BasisStatus::Basic};
-        solver.setBasis(start);
-        const LpResult result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK(std::abs(result.objective - 0.99) < 1e-9);
-        CHECK(solver.checkedOptimalObjective().has_value());
-        CHECK(solver.basisStartStats().reach_only_cleanup == repair);
-        CHECK(solver.basisStartStats().cold_fallback == !repair);
-        CHECK(solver.getOptions().final_dual_tolerance == 0.0);
-    }
+    // the check, so no cold start runs.
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    DualSimplexOptions opts = solver.getOptions();
+    opts.final_dual_tolerance = 0.0;
+    solver.setOptions(opts);
+    solver.load(nearlyOptimalStartLp());
+    REQUIRE(solver.isScaled());
+    const std::vector<BasisStatus> start{BasisStatus::AtLower, BasisStatus::Basic,
+                                         BasisStatus::AtLower, BasisStatus::Basic};
+    solver.setBasis(start);
+    const LpResult result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(std::abs(result.objective - 0.99) < 1e-9);
+    CHECK(solver.checkedOptimalObjective().has_value());
+    CHECK(solver.basisStartStats().reach_only_cleanup);
+    CHECK_FALSE(solver.basisStartStats().cold_fallback);
+    CHECK(solver.getOptions().final_dual_tolerance == 0.0);
 }
 
-TEST_CASE("DualSimplex: warm_repair_refuted repairs a point that misses a row (#1129)",
+TEST_CASE("DualSimplex: a warm point that misses a row is repaired from its basis (#1129)",
           "[dual_simplex][warm_start]") {
     // min x0 + x1  s.t.  1e4 x0 >= 5e-6,  x1 >= 1. At x0 = 0 the first row is
     // missed by 5e-6, which its scale factor of about 0.01 puts under the
     // scaled tolerance, so the start is optimal to the solver and fails the
-    // check. The repair enters x0 from there; without it a cold start runs.
+    // check. The repair enters x0 from there, and no cold start runs.
     LpProblem lp;
     lp.name = "missed_row_start";
     lp.sense = Sense::Minimize;
@@ -242,26 +238,22 @@ TEST_CASE("DualSimplex: warm_repair_refuted repairs a point that misses a row (#
     lp.row_lower = {5e-6, 1.0};
     lp.row_upper = {kInf, kInf};
     lp.matrix = SparseMatrix(2, 2, {1e4, 1.0}, {0, 1}, {0, 1, 2});
-    for (const bool repair : {false, true}) {
-        INFO(repair);
-        DualSimplexSolver solver;
-        solver.setVerbose(false);
-        DualSimplexOptions opts = solver.getOptions();
-        opts.final_dual_tolerance = 0.0;
-        opts.final_primal_tolerance = 0.0;
-        opts.warm_repair_refuted = repair;
-        solver.setOptions(opts);
-        solver.load(lp);
-        REQUIRE(solver.isScaled());
-        const std::vector<BasisStatus> start{BasisStatus::AtLower, BasisStatus::Basic,
-                                             BasisStatus::Basic, BasisStatus::AtLower};
-        solver.setBasis(start);
-        const LpResult result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK(1e4 * solver.getPrimalValues()[0] >= 5e-6 - 1.1e-7);
-        CHECK(solver.basisStartStats().reach_only_cleanup == repair);
-        CHECK(solver.basisStartStats().cold_fallback == !repair);
-    }
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    DualSimplexOptions opts = solver.getOptions();
+    opts.final_dual_tolerance = 0.0;
+    opts.final_primal_tolerance = 0.0;
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.isScaled());
+    const std::vector<BasisStatus> start{BasisStatus::AtLower, BasisStatus::Basic,
+                                         BasisStatus::Basic, BasisStatus::AtLower};
+    solver.setBasis(start);
+    const LpResult result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(1e4 * solver.getPrimalValues()[0] >= 5e-6 - 1.1e-7);
+    CHECK(solver.basisStartStats().reach_only_cleanup);
+    CHECK_FALSE(solver.basisStartStats().cold_fallback);
 }
 
 TEST_CASE("DualSimplex: the default final dual tolerance prices in a start's 1e-8 column",

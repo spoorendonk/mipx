@@ -1600,17 +1600,13 @@ namespace {
 // restored warm point was returned with the rejected verdict.
 void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
                              const std::vector<Real>& vals, Real lo, Real up,
-                             [[maybe_unused]] Int default_iterations, Status full_status,
-                             bool repair = true) {
-    INFO("warm_repair_refuted " << repair);
+                             [[maybe_unused]] Int default_iterations, Status full_status) {
     const std::vector<Index> starts{0};
     const std::vector<Real> los{lo};
     const std::vector<Real> ups{up};
     auto resolve = [&](Int limit) {
         DualSimplexSolver solver;
-        DualSimplexOptions options = DualSimplexOptions::mip();
-        options.warm_repair_refuted = repair;
-        solver.setOptions(options);
+        solver.setOptions(DualSimplexOptions::mip());
         REQUIRE(solveLiteral(solver, lp).status == Status::Optimal);
         solver.addRows(starts, idx, vals, los, ups);
         solver.setIterationLimit(limit);
@@ -1655,11 +1651,9 @@ TEST_CASE("Regression #249: a warm Optimal that failed its check is not returned
          {1, 5, 0.125}});
     // The repair of #1129 takes two iterations here and does not pass, so the
     // cold run follows it: a limit can also fall inside the repair.
-    for (const bool repair : {false, true}) {
-        requireNoVerdictOnLimit(lp, {0, 1, 2, 5},
-                                {-6.2500000000000001e-05, 36250, -50000, 0.00013750000000000001},
-                                15712721.894821055, kInf, repair ? 10 : 8, Status::Optimal, repair);
-    }
+    requireNoVerdictOnLimit(lp, {0, 1, 2, 5},
+                            {-6.2500000000000001e-05, 36250, -50000, 0.00013750000000000001},
+                            15712721.894821055, kInf, 10, Status::Optimal);
 }
 
 TEST_CASE("Regression #249: a warm Infeasible that failed its check is not returned on a limit",

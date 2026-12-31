@@ -747,26 +747,20 @@ struct DualSimplexOptions {
     // (primalHoldsUnscaled()) to what a cold one is held to (#645): solve()'s
     // clean-up on the unscaled model from its basis when its multipliers are
     // refuted, and no more; on a model left unscaled, nothing, as a cold
-    // verdict. Without this, a warm verdict must pass the multiplier check
-    // itself or goes to a cold start from the slack basis (#241, #249). The
+    // verdict. Without this, a warm Optimal must pass the multiplier check
+    // itself, or it is repaired from its basis on the unscaled model, and
+    // where that does not pass either, goes to a cold start from the slack
+    // basis (#241, #249, #1129). The
     // check is knowingly stricter than the tolerances (#282): pilot87's own
     // optimal basis, loaded with setBasis, is refuted by a reduced cost of
     // -7e-8 on a nonbasic column with a range of 7.5e5, and was solved again
-    // in 9828 iterations against 9618 cold. Every other warm verdict that
-    // fails its check (an Optimal whose point misses, an Infeasible whose ray
-    // fails) still gets the cold start. Meant for a fresh LP warm started
+    // in 9828 iterations against 9618 cold, before that repair. Every other
+    // warm verdict that fails its check is treated as without this: an Optimal
+    // whose point misses gets the repair, then the cold start, an Infeasible
+    // whose ray fails the cold start. Meant for a fresh LP warm started
     // from the basis of a similar one (#639), not for a basis reached
     // through pivots after addRows, which the check is for. Off by default.
     bool warm_verdict_as_cold = false;
-
-    // Clean up a warm Optimal that fails its check in the model's units, by its
-    // point or its multipliers, on the unscaled model from its own basis
-    // before giving it to a cold start (#1129). The result counts only if its
-    // point and multipliers pass every check, or its ray proves the verdict;
-    // otherwise the cold start follows as without this. On in mip(): these cold
-    // starts took 82% of the tree's LP iterations on lotsize. Off for an LP,
-    // where it was not measured.
-    bool warm_repair_refuted = false;
 
     /// enable_bfrt and enable_adaptive_bfrt, the unset ones as `pricing` has
     /// them.
@@ -818,7 +812,6 @@ inline DualSimplexOptions DualSimplexOptions::mip() {
     o.auto_dse_each_solve = false;
     o.keep_basis_on_row_removal = false;
     o.column_removal_dual_ratio = false;
-    o.warm_repair_refuted = true;
     return o;
 }
 
@@ -1228,9 +1221,8 @@ public:
         Int crash_slack_dual_infeasible = 0;
         Int crash_dual_infeasible = 0;
         // A warm verdict's way to the cold retry (#804). reach_only_cleanup:
-        // a warm Optimal whose point held, refuted only by reach pricing
-        // (UnscaledOptimality::ReachOnly), or under warm_repair_refuted any
-        // refuted one (#1129), went to the unscaled clean-up.
+        // a warm Optimal that its check in the model's units refuted went to
+        // the unscaled clean-up (#711, #1129).
         // cold_fallback: the warm verdict was given to the cold retry, after
         // fallback_warm_iterations iterations (the clean-up's included).
         bool reach_only_cleanup = false;
@@ -1548,8 +1540,8 @@ private:
     void convertValues(bool to_model);
     void rescaleKeepingBasis();
     LpResult solveFromCurrentBasis(const Deadline& deadline);
-    // Verify warm verdicts before accepting them. A failed reach screen alone
-    // gets a chance at unscaled clean-up before the cold retry.
+    // Verify warm verdicts before accepting them. On a scaled model a refuted
+    // Optimal gets the unscaled clean-up from its basis before the cold retry.
     LpResult solveWithColdFallback(const Deadline& deadline);
     // A solve through the box dual phase 1: the box pass, then the main pass
     // warm from its basis. Cold (options_.box_phase1) from the crash basis, or
@@ -1567,8 +1559,8 @@ private:
     bool warmBasisNeedsBoxPhase1(const Deadline& deadline);
     // Re-solve a refuted verdict in the model's units from its basis
     // (#307, #306, #305). Checked skips a check already passed by the warm
-    // verdict. ReachOnly requires verification before replacing the warm point.
-    enum class CleanupCheck { Unchecked, Checked, ReachOnly };
+    // verdict. Refuted requires verification before replacing the warm point.
+    enum class CleanupCheck { Unchecked, Checked, Refuted };
     LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, CleanupCheck check);
     bool dualRayMeetsContract() const;
     // A Farkas proof for the model beyond round-off, read in the model's
@@ -1581,8 +1573,7 @@ private:
     // round-off (#670).
     bool dualRayProves(const Deadline& deadline, bool contract_d = false) const;
     bool primalRayHoldsUnscaled(const Deadline& deadline) const;
-    enum class UnscaledOptimality { Holds, ReachOnly, Failed };
-    UnscaledOptimality checkUnscaledOptimality() const;
+    bool optimalityHoldsUnscaled() const;
     // `tight`: absolute, as pointViolation() reads a point (#304).
     bool primalHoldsUnscaled(bool tight = false) const;
     // Replace an uncertified verdict by `status`, a non-verdict, keeping the
