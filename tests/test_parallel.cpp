@@ -748,13 +748,31 @@ struct TreeCutRun {
 /// or in the tree workers' LPs too (#807).
 enum class RootCuts { None, AtRoot, InWorkers };
 
-/// The tree cut pool's model. Its proof runs need a tree where most learn
-/// some: on the smaller model four workers learn one proof or none, since
-/// nodes start from their parent's bounds (#929, #1080). It must also find cuts
-/// at depth two or less wherever the root cuts are: with them in the workers
-/// some knapsacks of this size find none in half the runs or in all (#1145).
+/// The tree cut pool's model. Its proof runs need a tree with many proofs, so
+/// that some are left whatever path the simplex takes: deterministic runs with
+/// their settings learned 37 to 46 on this one, by where the root cuts are
+/// (#1175). It must also find cuts at depth two or less wherever those are: some
+/// knapsacks of this size find none in half the runs or in all (#1145).
 LpProblem buildTreeCutModel(bool lp_proofs) {
-    return lp_proofs ? buildProofKnapsack(20, 4) : buildProofKnapsack(14, 0);
+    return lp_proofs ? buildProofKnapsack(20, 5) : buildProofKnapsack(14, 0);
+}
+
+/// Cover cuts alone. They come from the model's rows and hold everywhere, so
+/// the pool can take them. A tableau cut at a branched node holds only below it,
+/// and an LP proof that uses such a row is dropped: with every family on, most
+/// proofs are (#1175).
+CutFamilyConfig coverCutsOnly() {
+    CutFamilyConfig config;
+    config.gomory = false;
+    config.mir = false;
+    config.implied_bound = false;
+    config.clique = false;
+    config.zero_half = false;
+    config.mixing = false;
+    config.cmir = false;
+    config.strong_cg = false;
+    config.mod_k = false;
+    return config;
 }
 
 TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs,
@@ -781,12 +799,14 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
     solver.setPersistentTreeWorkers(persistent);
     if (lp_proofs) {
         // Worker proofs must read the pool's rows (#789, #796).
+        solver.setCutFamilyConfig(coverCutsOnly());
         solver.setParallelConflicts(true);
         solver.setConflictLpProofsEnabled(true);
         solver.setConflictRayShorteningEnabled(true);
         solver.setObjectivePropagationEnabled(false);
         solver.setCutoffProbing(false);
         solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray.
+        solver.setInheritBoundsEnabled(false);      // They hold what a proof would find.
         // With the jump's objective phase the tree has no LP proofs left to count,
         // and the objective's step leaves few (#999, #1023).
         solver.setPreRootFeasibilityJumpObjectiveWork(0);

@@ -892,7 +892,9 @@ TEST_CASE("A solve with a repeatable GPU search repeats", "[heuristics][gpu][mip
     std::int64_t lp_starts = 0;
     for (std::uint64_t seed = 1; seed <= 3; ++seed) {
         CAPTURE(seed);
-        const LpProblem model = seed == 1 ? mixedModel(seed) : manyRowKnapsack(seed, 25, 4);
+        // On smaller knapsacks the tree ends after a turn or two, and whether another
+        // heuristic is there first depends on the path its LPs take.
+        const LpProblem model = seed == 1 ? mixedModel(seed) : manyRowKnapsack(seed, 35, 5);
         const auto solve = [&] {
             MipSolver solver;
             solver.setVerbose(false);
