@@ -427,29 +427,6 @@ RootHeuristicOutcome HeuristicRuntime::runRootPortfolio(const RootHeuristicConte
     }
 
     if (run_root_lp_heuristics && hasIncumbent(incumbent) && !best_solution.empty() &&
-        ctx.root_int_inf > 0 && ctx.root_int_inf <= config_.rins_max_int_inf_for_run &&
-        allowRootCall(ctx.total_work_units + out.work_units)) {
-        ++out.calls;
-        ++out.rins_calls;
-        RinsHeuristic rins;
-        rins.setSubproblemIterLimit(config_.rins_subproblem_iter_limit);
-        rins.setAgreementTol(config_.rins_agreement_tol);
-        rins.setMinFixedVars(config_.rins_min_fixed_vars);
-        rins.setMinFixedRate(config_.rins_min_fixed_rate);
-        auto hsol = rins.run(ctx.problem, ctx.lp, ctx.primals, incumbent, best_solution);
-        out.basis_dirty = true;
-        out.lp_iterations += rins.lastLpIterations();
-        out.work_units += rins.lastWorkUnits();
-        stats_.lp_iterations += rins.lastLpIterations();
-        const bool improved = accept("rins", hsol);
-        if (improved)
-            ++out.rins_improvements;
-        recordCall(0, rins.lastWorkUnits(), improved);
-        if (callback_ != nullptr)
-            callback_->onHeartbeat(ctx.node_count, stats_);
-    }
-
-    if (run_root_lp_heuristics && hasIncumbent(incumbent) && !best_solution.empty() &&
         ctx.root_int_inf > 0 && allowRootCall(ctx.total_work_units + out.work_units)) {
         constexpr std::array<Int, 3> kNeighborhoods = {0, 1, 2};
         for (Int k : kNeighborhoods) {
@@ -870,18 +847,6 @@ void HeuristicRuntime::runRootConcurrent(const RootHeuristicContext& ctx,
         return;
     }
     std::vector<RootTask> tasks;
-    if (ctx.root_int_inf > 0 && ctx.root_int_inf <= config_.rins_max_int_inf_for_run) {
-        tasks.push_back(lpTask("rins", &O::rins_calls, &O::rins_improvements,
-                               [&](DualSimplexSolver& lp, RootTaskResult& r) {
-                                   RinsHeuristic h;
-                                   h.setSubproblemIterLimit(config_.rins_subproblem_iter_limit);
-                                   h.setAgreementTol(config_.rins_agreement_tol);
-                                   h.setMinFixedVars(config_.rins_min_fixed_vars);
-                                   h.setMinFixedRate(config_.rins_min_fixed_rate);
-                                   finishLpTask(h, r,
-                                                h.run(ctx.problem, lp, ctx.primals, cutoff, best));
-                               }));
-    }
     if (ctx.root_int_inf > 0) {
         for (const Int radius : {config_.root_local_branching_neighborhood_small,
                                  config_.root_local_branching_neighborhood_medium,

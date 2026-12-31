@@ -5883,8 +5883,7 @@ static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& 
 }
 
 void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_explored,
-                            Int& total_lp_iters, double& total_work,
-                            HeuristicRuntime& heuristic_runtime, SolutionPool& solution_pool,
+                            Int& total_lp_iters, double& total_work, SolutionPool& solution_pool,
                             Real& incumbent, std::vector<Real>& best_solution, Real root_bound,
                             const std::function<double()>& elapsed,
                             std::span<const Index> branch_history_col_mapping,
@@ -5962,12 +5961,6 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     Int tree_leaves = 0;
     std::optional<Int> last_submip_rins_node;
     Int submip_rins_failures = 0;  // Calls in a row without an incumbent.
-    Int rins_calls = 0;
-    Int rins_solves = 0;
-    Int rins_found = 0;
-    Int rins_skip_no_inc = 0;
-    Int rins_skip_few_fix = 0;
-    Int rins_fixed_sum = 0;
     Int nodes_since_incumbent = 0;
     Int last_restart_node = nodes_explored;
     Int restart_min_nodes = restart_stagnation_nodes_;
@@ -6366,52 +6359,6 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                         new_incumbent, int_inf);
         };
 
-        WorkerHeuristicContext heur_ctx{
-            .problem = problem_,
-            .lp = lp,
-            .primals = node_primals,
-            .node_count = nodes_explored,
-            .int_inf = node_int_inf,
-            .node_objective = node_obj,
-            .incumbent = incumbent,
-            .incumbent_values = std::span<const Real>(best_solution.data(), best_solution.size()),
-            .thread_id = 0,
-            .total_work_units = total_work,
-        };
-        auto heur_outcome = heuristic_runtime.runTreeWorker(heur_ctx);
-        if (heur_outcome.attempted) {
-            ++rins_calls;
-            if (heur_outcome.executed_solve) {
-                ++rins_solves;
-            }
-            if (heur_outcome.skipped_no_incumbent) {
-                ++rins_skip_no_inc;
-            }
-            if (heur_outcome.skipped_few_fixes) {
-                ++rins_skip_few_fix;
-            }
-            rins_fixed_sum += heur_outcome.fixed_count;
-        }
-        total_lp_iters += heur_outcome.lp_iterations;
-        total_work += heur_outcome.work_units;
-
-        if (heur_outcome.improved && heur_outcome.solution.has_value() &&
-            heur_outcome.solution->objective < incumbent &&
-            isAcceptableIncumbent(heur_outcome.solution->values)) {
-            incumbent = heur_outcome.solution->objective;
-            best_solution = std::move(heur_outcome.solution->values);
-            solution_pool.submit({best_solution, incumbent}, "rins", 0);
-            ++rins_found;
-            const double log_elapsed =
-                (parallel_mode_ == ParallelMode::Deterministic)
-                    ? static_cast<double>(workUnitTicks(reportedWork())) * 1e-6
-                    : elapsed();
-            log_unqueued(true, log_elapsed, node_int_inf);
-            recordIncumbent();
-            nodes_since_incumbent = 0;
-            improved_this_node = true;
-        }
-
         // HiGHS's RINS (#870), at nodes taken from the queue, not in a plunge.
         tree_leaves += children.empty() ? 1 : 0;
         const bool submip_rins_due =
@@ -6638,14 +6585,6 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     total_lp_iters = reportedIterations();
     total_work = reportedWork();
     mergeNodeWorkStats(node_stats);
-
-    if (verbose_ && rins_calls > 0) {
-        double avg_fixed = static_cast<double>(rins_fixed_sum) / static_cast<double>(rins_calls);
-        log_.log(
-            "RINS(serial): calls=%d solves=%d found=%d avg_fixed=%.1f "
-            "skip_no_inc=%d skip_few_fix=%d\n",
-            rins_calls, rins_solves, rins_found, avg_fixed, rins_skip_no_inc, rins_skip_few_fix);
-    }
 }
 
 #ifdef MIPX_HAS_TBB
@@ -7890,7 +7829,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
 #else
 void MipSolver::solveParallel(const DualSimplexSolver& /*root_lp*/, NodeQueue& queue,
                               Int& nodes_explored, Int& total_lp_iters, double& total_work,
-                              HeuristicRuntime& heuristic_runtime, SolutionPool& solution_pool,
+                              HeuristicRuntime& /*heuristic_runtime*/, SolutionPool& solution_pool,
                               Real& incumbent, std::vector<Real>& best_solution, Real root_bound,
                               const std::function<double()>& elapsed,
                               const LpProblem* /*proof_rows*/) {
@@ -7905,8 +7844,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& /*root_lp*/, NodeQueue& q
     auto root_result = lp.solve();
     total_lp_iters += root_result.iterations;
     total_work += root_result.work_units;
-    solveSerial(lp, queue, nodes_explored, total_lp_iters, total_work, heuristic_runtime,
-                solution_pool, incumbent, best_solution, root_bound, elapsed, {});
+    solveSerial(lp, queue, nodes_explored, total_lp_iters, total_work, solution_pool, incumbent,
+                best_solution, root_bound, elapsed, {});
 }
 #endif
 
@@ -11366,7 +11305,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         log_.log(
             "Root heuristics: int_inf=%d/%d int_vars=%d/%d calls=%d wins=%d "
             "round=%d/%d aux=%d/%d zero=%d/%d "
-            "fp=%d/%d rens=%d/%d rins=%d/%d lb=%d/%d "
+            "fp=%d/%d rens=%d/%d lb=%d/%d "
             "zir=%d/%d shift=%d/%d randround=%d/%d clique=%d/%d "
             "propcomp=%d/%d lpround=%d/%d feasjump=%d/%d undercover=%d/%d rc=%d/%d "
             "crossover=%d/%d proximity=%d/%d oneopt=%d/%d twoopt=%d/%d "
@@ -11378,8 +11317,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_heur_outcome.auxobj_improvements, root_heur_outcome.zeroobj_calls,
             root_heur_outcome.zeroobj_improvements, root_heur_outcome.feaspump_calls,
             root_heur_outcome.feaspump_improvements, root_heur_outcome.rens_calls,
-            root_heur_outcome.rens_improvements, root_heur_outcome.rins_calls,
-            root_heur_outcome.rins_improvements, root_heur_outcome.localbranching_calls,
+            root_heur_outcome.rens_improvements, root_heur_outcome.localbranching_calls,
             root_heur_outcome.localbranching_improvements, root_heur_outcome.zirounding_calls,
             root_heur_outcome.zirounding_improvements, root_heur_outcome.shifting_calls,
             root_heur_outcome.shifting_improvements, root_heur_outcome.randrounding_calls,
@@ -11750,9 +11688,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (collect_cutoffs) {
             branch_cutoff_stats_.resize(history_columns);
         }
-        solveSerial(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
-                    solution_pool, incumbent, best_solution, root_bound, elapsed,
-                    history_col_mapping, inference_history,
+        solveSerial(lp, queue, nodes_explored, total_lp_iters, total_work, solution_pool, incumbent,
+                    best_solution, root_bound, elapsed, history_col_mapping, inference_history,
                     tree_lp_proofs ? root_certificate_problem_ptr : nullptr,
                     reconvergence_model ? &*reconvergence_model : nullptr, root_primals,
                     slack_cuts.empty() && !node_cuts ? nullptr : &slack_cuts,

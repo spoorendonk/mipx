@@ -2476,7 +2476,6 @@ TEST_CASE("HeuristicRuntime: root portfolio invokes every heuristic", "[heuristi
 
         const auto out = runtime.runRootPortfolio(ctx, incumbent, best_solution);
 
-        CHECK(out.rins_calls == 0);
         CHECK(out.localbranching_calls == 0);
         CHECK(out.feasjump_calls == 0);
         CHECK(out.undercover_calls == 0);
@@ -2619,7 +2618,6 @@ TEST_CASE("HeuristicRuntime: concurrent root heuristics repeat exactly", "[heuri
         CHECK(again.out.improvements == first.out.improvements);
         CHECK(again.out.lp_iterations == first.out.lp_iterations);
         CHECK(again.out.work_units == first.out.work_units);
-        CHECK(again.out.rins_improvements == first.out.rins_improvements);
         CHECK(again.out.localbranching_improvements == first.out.localbranching_improvements);
     }
 }
@@ -2643,7 +2641,6 @@ TEST_CASE("HeuristicRuntime: concurrent root portfolio invokes every heuristic",
 
     SECTION("from a seeded incumbent, the neighbourhoods side by side") {
         const auto run = runRoot(problem, 4, -6.0, {1.0, 0.0, 0.0});
-        CHECK(run.out.rins_calls == 1);
         CHECK(run.out.localbranching_calls == 3);
         CHECK(run.out.crossover_calls == 1);
         CHECK(run.out.proximity_calls == 1);
@@ -2663,7 +2660,6 @@ TEST_CASE("HeuristicRuntime: concurrent root portfolio invokes every heuristic",
         CHECK(first.out.zirounding_calls == 1);
 
         const auto out = runRoot(problem, 4, -6.0, {1.0, 0.0, 0.0}, true).out;
-        CHECK(out.rins_calls == 0);
         CHECK(out.localbranching_calls == 0);
         CHECK(out.crossover_calls == 0);
         CHECK(out.proximity_calls == 0);

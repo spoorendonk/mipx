@@ -497,7 +497,6 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
   \State reduced-cost sub-MIP, then RENS sub-MIP, each if there is no $x^*$ or $H < 0.05 N_{\mathrm{LP}} + 10^4$
 \EndIf
 \For{each node of the tree, once there is an $x^*$}
-  \State RINS LP, at least 64 nodes after the last
   \State RINS sub-MIP, at least $100 \cdot 2^r$ nodes after the last, $r$ its failures in a row, if $H$ is within about 5\%
 \EndFor
 \end{algorithmic}
@@ -510,9 +509,10 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | [LocalMIP](https://doi.org/10.4230/LIPIcs.CP.2024.19) | after that jump, when it found no point, for at most 5 seconds or a quarter of the time left | moves one column at a time, with weights on the violated rows and on the objective, without an LP |
 | Roundings | after the cuts | round $\bar x$ to the nearest integers, by shifts, at random, along cliques, or with propagation; one version solves an LP for the continuous columns |
 | [Feasibility pump](https://doi.org/10.1007/s10107-004-0570-3), RENS LP | small root, no incumbent | a few short LPs, then rounding |
-| RINS LP, [local branching](https://doi.org/10.1007/s10107-003-0395-5), crossover, proximity | small root, with an incumbent; RINS LP also in the tree | one short LP near $x^*$, then rounding; local branching adds $\sum_j \lvert x_j - x^*_j \rvert \le k$ over the binaries, $k = 8, 16, 24$ |
+| [Local branching](https://doi.org/10.1007/s10107-003-0395-5), crossover, proximity | small root, with an incumbent | one short LP near $x^*$, then rounding; local branching adds $\sum_j \lvert x_j - x^*_j \rvert \le k$ over the binaries, $k = 8, 16, 24$ |
 | 1-opt, 2-opt | after the cuts, with an incumbent | move one or two integer columns of $x^*$ by 1 |
 | Reduced-cost and [RENS](https://doi.org/10.1007/s12532-013-0060-9) sub-MIPs | after the roundings, also without an incumbent | branch-and-cut on the neighbourhood, at most 200 nodes |
+| RINS LP | in a tree on several threads, with an incumbent, at least 64 nodes after the last | one short LP on $N_{\mathrm{RINS}}$, then rounding |
 | [RINS](https://doi.org/10.1007/s10107-004-0518-7) sub-MIP | in a tree on one thread, with an incumbent | branch-and-cut on $N_{\mathrm{RINS}}$ at the node's LP point |
 
 | Name | Default | Options |
@@ -557,7 +557,7 @@ With $p$ threads, the deterministic mode takes up to $p$ nodes at a time from on
 - The default is one thread. More need a build with oneTBB, which the Python package is not, and are capped at the machine's logical processors. Without oneTBB a higher `--threads` gives a warning, and the search is the one of a single thread.
 - The deterministic mode repeats its search at the same number of threads, unless a time limit ends it. Another number of threads searches another tree.
 - In the opportunistic mode a thread takes its next node as soon as it is free and sees the newest incumbent and pseudocosts, so runs differ. A thread that finds $Q$ empty stops, unless `--persistent-tree-workers` is given.
-- Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no new cuts at tree nodes, no dives for a first incumbent, no RINS sub-MIPs and no removal of slack root cuts, and no tree presolve in the deterministic mode.
+- Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no new cuts at tree nodes, no dives for a first incumbent, the RINS LP in place of the RINS sub-MIPs and no removal of slack root cuts, and no tree presolve in the deterministic mode.
 
 | Name | Default | Options |
 |---|---|---|

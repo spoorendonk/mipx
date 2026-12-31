@@ -2153,9 +2153,9 @@ private:
 
     /// Serial branch-and-bound loop.
     void solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_explored,
-                     Int& total_lp_iters, double& total_work, HeuristicRuntime& heuristic_runtime,
-                     SolutionPool& solution_pool, Real& incumbent, std::vector<Real>& best_solution,
-                     Real root_bound, const std::function<double()>& elapsed,
+                     Int& total_lp_iters, double& total_work, SolutionPool& solution_pool,
+                     Real& incumbent, std::vector<Real>& best_solution, Real root_bound,
+                     const std::function<double()>& elapsed,
                      std::span<const Index> branch_history_col_mapping,
                      std::span<MipBranchInferenceStats> branch_inference_history = {},
                      LpProblem* conflict_global_rows = nullptr,

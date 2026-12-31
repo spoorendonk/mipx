@@ -183,8 +183,6 @@ struct RootHeuristicOutcome {
     Int feaspump_improvements = 0;
     Int rens_calls = 0;
     Int rens_improvements = 0;
-    Int rins_calls = 0;
-    Int rins_improvements = 0;
     Int localbranching_calls = 0;
     Int localbranching_improvements = 0;
     Int feasjump_calls = 0;
@@ -256,6 +254,8 @@ public:
     RootHeuristicOutcome runRootPortfolio(const RootHeuristicContext& ctx, Real& incumbent,
                                           std::vector<Real>& best_solution);
 
+    /// The restricted-LP RINS at a node of a parallel tree. The serial tree has
+    /// the RINS sub-MIPs instead.
     WorkerHeuristicOutcome runTreeWorker(const WorkerHeuristicContext& ctx);
 
 private:
