@@ -3,6 +3,7 @@
 
 #include "mipx/branching.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>

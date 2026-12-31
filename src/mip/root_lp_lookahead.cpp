@@ -1,6 +1,7 @@
 #include "mipx/bound_conflict.h"
 #include "mipx/deadline.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 
 #include <array>
 #include <cmath>

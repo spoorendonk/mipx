@@ -8,6 +8,7 @@
 #include "mipx/io.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/separators.h"
 #include "test_paths.hpp"
 

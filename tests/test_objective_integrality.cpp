@@ -1,5 +1,6 @@
 #include "logged_output.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/objective_integrality.h"
 
 #include <algorithm>

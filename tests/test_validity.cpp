@@ -21,6 +21,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/implication_graph.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/objective_propagator.h"
 #include "mipx/presolve.h"
 #include "mipx/probing.h"

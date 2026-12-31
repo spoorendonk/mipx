@@ -4,6 +4,7 @@
 #include "mipx/deadline.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/separators.h"
 #include "mipx/variable_bounds.h"
 

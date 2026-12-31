@@ -1,5 +1,6 @@
 #include "solve_mip.h"
 
+#include "mipx/mip_stats.h"
 #include "write_solution.h"
 
 #include <algorithm>

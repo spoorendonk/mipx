@@ -3,6 +3,7 @@
 #include "mipx/clique_propagation.h"
 #include "mipx/domain.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 
 #include <algorithm>
 #include <array>

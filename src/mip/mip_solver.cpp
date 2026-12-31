@@ -70,7 +70,28 @@ bool isDiscreteType(VarType t) {
 
 }  // namespace
 
-MipSolver::MipSolver() {
+MipSolver::MipSolver()
+    : stats_(std::make_unique<MipSolverStats>()),
+      restart_overhead_stats_(stats_->restart_overhead),
+      lp_stats_(stats_->lp),
+      cut_stats_(stats_->cut),
+      conflict_stats_(stats_->conflict),
+      search_stats_(stats_->search),
+      serial_node_policy_stats_(stats_->serial_node_policy),
+      tree_presolve_stats_(stats_->tree_presolve),
+      symmetry_stats_(stats_->symmetry),
+      exact_refinement_stats_(stats_->exact_refinement),
+      root_restart_stats_(stats_->root_restart),
+      probing_stats_(stats_->probing),
+      rapid_learning_stats_(stats_->rapid_learning),
+      cutoff_probing_stats_(stats_->cutoff_probing),
+      submip_rens_stats_(stats_->submip_rens),
+      root_reduced_cost_stats_(stats_->root_reduced_cost),
+      submip_rins_stats_(stats_->submip_rins),
+      last_submip_rins_stats_(stats_->last_submip_rins),
+      submip_rins_effort_(stats_->submip_rins_effort),
+      root_lp_lookahead_stats_(stats_->root_lp_lookahead),
+      clique_stats_(stats_->clique) {
     // Measured together, on whole solves only (#915): loadSubMip() undoes both,
     // unless it keeps a whole solve's defaults (setSubMipDefaultsShare).
     branching_rule_.setScoreMode(BranchScoreMode::Hybrid);
@@ -79,6 +100,13 @@ MipSolver::MipSolver() {
     branching_rule_.setProbeUntilBestReliable(true);
 }
 MipSolver::~MipSolver() = default;
+
+MipCliqueStats MipSolver::getCliqueStats() const {
+    MipCliqueStats out = clique_stats_;
+    out.node_attachments = clique_node_attachments_.load(std::memory_order_relaxed);
+    out.node_tightenings = clique_node_tightenings_.load(std::memory_order_relaxed);
+    return out;
+}
 
 void MipSolver::load(const LpProblem& problem) {
     if (hasAdvancedModelFeatures(problem)) {

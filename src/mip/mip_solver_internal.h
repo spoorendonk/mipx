@@ -4,6 +4,7 @@
 
 #include "../heuristics/common.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,74 @@
 #include <vector>
 
 namespace mipx {
+
+struct MipSolver::NodeWorkStats {
+    double bound_apply_seconds = 0.0;
+    double basis_set_seconds = 0.0;
+    double lp_solve_seconds = 0.0;
+    Int nodes_solved = 0;
+    Int warm_starts = 0;
+    Int cold_starts = 0;
+    Int pre_lp_propagation_calls = 0;
+    Int pre_lp_propagation_pruned = 0;
+    Int pre_lp_propagation_fixings = 0;
+    Int node_lp_iterations = 0;
+    Int node_lp_cutoffs = 0;
+    Int probe_closed_children = 0;
+    Int sides_refuted_by_propagation = 0;
+    Int sides_refuted_by_lp = 0;
+    Int sides_refuted_by_cutoff = 0;
+    Int implied_integer_branchings = 0;
+    Int inherited_bound_nodes = 0;
+    std::int64_t inherited_bound_columns = 0;
+    std::uint64_t probing_implication_fixings = 0;
+    std::uint64_t probing_implication_cutoffs = 0;
+    std::uint64_t clique_fixings = 0;
+    std::uint64_t clique_cutoffs = 0;
+    std::uint64_t clique_cutoffs_explained = 0;
+    std::uint64_t clique_literals_read = 0;
+    Sos2PropagationStats sos2_propagation;
+    MipCutStats cuts;
+};
+
+/// The pool's clauses and the branch scores as published for
+/// opportunistic workers (#788). Immutable once published: a worker holds
+/// its node's snapshot, so a clause the pool evicts meanwhile stays
+/// readable to it. The pool is copied whole, as it is small (at most
+/// conflict_max_pool_size_ clauses) next to a node LP.
+struct MipSolver::ConflictSnapshot {
+    std::vector<ConflictClause> pool;
+    std::vector<Real> scores;
+    /// The LP proof budget's counts as the snapshot was taken.
+    MipConflictStats::LpProofWork lp_bound_proofs;
+    MipConflictStats::LpProofWork lp_ray_proofs;
+    double lp_proof_node_lp_work = 0.0;
+};
+
+/// A parallel node's conflict work: a deterministic batch task's, applied
+/// after the batch in task order (#787), or an opportunistic worker's,
+/// applied when its node ends (#788).
+struct MipSolver::DeferredConflicts {
+    struct Learned {
+        ConflictClause clause;
+        ConflictSource source;
+    };
+    /// An opportunistic node reads this snapshot; a batch task, with
+    /// none, reads the live pool, which no one changes during a batch.
+    std::shared_ptr<const ConflictSnapshot> view;
+    /// Nodes in an opportunistic buffer, each aging the pool once at
+    /// commit; a batch task's buffer holds one node and leaves it 0.
+    Int nodes = 0;
+    std::vector<Learned> learned;
+    /// Ids of clauses that cut the node off.
+    std::vector<std::uint64_t> cutoffs;
+    /// Ids of clauses that tightened a bound of the node.
+    std::vector<std::uint64_t> tightenings;
+    /// Counts, as conflict_stats_ would have taken them.
+    MipConflictStats stats;
+    Int rapid_tree_cutoffs = 0;
+    Int rapid_tree_tightenings = 0;
+};
 
 // The log's names and lines (mip_log.cpp).
 void logPropagationSchedule(Logger& log, const char* phase, const PropagationScheduleStats& stats);

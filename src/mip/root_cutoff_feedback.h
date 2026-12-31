@@ -2,6 +2,7 @@
 
 #include "mipx/dual_simplex.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 
 namespace mipx {
 

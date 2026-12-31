@@ -1,5 +1,6 @@
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/symmetry_fixing.h"
 #include "symmetric_models.h"
 

@@ -1,5 +1,6 @@
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/orbitopal_fixing_propagator.h"
 #include "mipx/sparse_matrix.h"
 #include "mipx/symmetry_detection.h"

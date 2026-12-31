@@ -2,6 +2,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/pdlp.h"
 #include "mipx/presolve.h"
 #include "test_paths.hpp"

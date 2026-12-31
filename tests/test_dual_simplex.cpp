@@ -2,6 +2,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "plain_dual_options.h"
 #include "portable_random.h"
 #include "test_paths.hpp"

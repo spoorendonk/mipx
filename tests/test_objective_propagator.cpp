@@ -1,6 +1,7 @@
 #include "mipx/bound_conflict.h"
 #include "mipx/domain.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/objective_propagator.h"
 
 #include <catch2/catch_test_macros.hpp>

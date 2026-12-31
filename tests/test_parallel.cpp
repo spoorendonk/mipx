@@ -1,5 +1,6 @@
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "test_paths.hpp"
 
 #include <catch2/catch_test_macros.hpp>

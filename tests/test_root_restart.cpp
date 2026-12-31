@@ -2,6 +2,7 @@
 #include "logged_output.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/presolve.h"
 #include "portable_random.h"
 

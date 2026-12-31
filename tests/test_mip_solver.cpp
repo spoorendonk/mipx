@@ -7,6 +7,7 @@
 #include "logged_output.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/presolve.h"
 #include "perf/slow_root_set_cover.hpp"
 #include "test_paths.hpp"

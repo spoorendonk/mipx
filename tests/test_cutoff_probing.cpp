@@ -3,6 +3,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/mip_stats.h"
 #include "mipx/objective_integrality.h"
 #include "mipx/objective_propagator.h"
 #include "portable_random.h"
