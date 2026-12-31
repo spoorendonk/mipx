@@ -476,6 +476,12 @@ int solveMip(const CliOptions& o, const LpProblem& lp, const PresolveOptions& pr
     logRunProfile(o, solver, log);
     const char* status_text = statusText(result);
     log.log("Status: %s\n", status_text);
+    if (o.general.objective_cutoff.given() && result.status == Status::Infeasible) {
+        log.log(
+            "No point is better than the cutoff %.17g by more than the gap tolerance "
+            "(%.10g, relative); the model may have others\n",
+            *o.general.objective_cutoff, *o.general.gap_tol);
+    }
     // MipResult::objective defaults to 0, so a run that ends without an
     // incumbent (a limit hit first, or infeasibility) would print a
     // plausible-looking 0 (#224). Report it only with a solution.

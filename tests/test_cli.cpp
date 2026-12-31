@@ -1047,6 +1047,24 @@ TEST_CASE("CLI: --objective-cutoff keeps only better points", "[cli][mip]") {
     CHECK(at.mentions("Objective: none"));
 }
 
+TEST_CASE("CLI: Infeasible under --objective-cutoff says what it means", "[cli][mip]") {
+    const std::string line = "No point is better than the cutoff ";
+    // The optimum is -10, a minimum.
+    const std::string feasible = "'" + testDataDir() + "/knapsack4_bv.mps' --quiet ";
+    const auto at = runSolver(feasible + "--gap-tol 0 --objective-cutoff -10");
+    CHECK(at.mentions("Status: Infeasible\n"));
+    CHECK(at.mentions(line + "-10 by more than the gap tolerance (0, relative)"));
+    CHECK_FALSE(runSolver(feasible + "--gap-tol 0 --objective-cutoff -9").mentions(line));
+    CHECK_FALSE(runSolver(feasible).mentions(line));
+
+    const std::string infeasible = "'" + testDataDir() + "/infeasible_mip.lp' --quiet ";
+    const auto plain = runSolver(infeasible);
+    CHECK(plain.mentions("Status: Infeasible\n"));
+    CHECK_FALSE(plain.mentions(line));
+    CHECK(runSolver(infeasible + "--objective-cutoff 1000")
+              .mentions(line + "1000 by more than the gap tolerance (0.0001, relative)"));
+}
+
 TEST_CASE("CLI: --objective-cutoff refuses what it cannot use", "[cli][mip]") {
     for (const char* invalid : {"abc", "1x", "nan", "inf"}) {
         INFO(invalid);

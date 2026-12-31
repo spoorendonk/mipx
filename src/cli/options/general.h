@@ -60,8 +60,8 @@ struct GeneralOptions : OptionGroup {
     Option<Real> objective_cutoff{
         *this,
         {"--objective-cutoff",
-         "Look only for points of a MIP strictly better than V. Infeasible then means there "
-         "are none",
+         "Look only for points of a MIP strictly better than V. Infeasible then means none is "
+         "better by more than the gap tolerance, not that the MIP has none",
          "none"},
         number(
             "V", [](Real value) { return std::isfinite(value); },

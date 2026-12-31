@@ -37,7 +37,8 @@ General:
                                           0.0001)
   --node-limit N                          Branch-and-bound nodes (default 10000000)
   --objective-cutoff V                    Look only for points of a MIP strictly better than V.
-                                          Infeasible then means there are none (default none)
+                                          Infeasible then means none is better by more than the gap
+                                          tolerance, not that the MIP has none (default none)
   --seed N                                Seed of the heuristics and of ties (default 1)
   --relax-integrality                     Solve the LP relaxation of a MIP (default off)
   --verbose, --quiet                      Print the progress of the solve, or only its result
