@@ -34,6 +34,14 @@ FixedIntegers countFixedIntegers(const LpProblem& problem) {
     return count;
 }
 
+// HiGHS 1.16.1 restarts after its root cut loop at 2.5% of the integer columns,
+// or at any of them the first time. Here the first needs 2.5% too: with 0.6%
+// fixed neos-860300 got worse, and a second root costs time.
+bool enoughFixed(const FixedIntegers& count) {
+    return count.fixed > 0 &&
+           static_cast<Real>(count.fixed) >= 0.025 * static_cast<Real>(count.integers);
+}
+
 }  // namespace
 
 MipSolver::EarlyFixingOutcome MipSolver::fixBeforeCuts(Real incumbent, const RootPoint& root,
@@ -55,8 +63,8 @@ MipSolver::EarlyFixingOutcome MipSolver::fixBeforeCuts(Real incumbent, const Roo
         std::vector<Real> probed_lower;
         std::vector<Real> probed_upper;
         const Real cutoff = probingCutoff(currentObjectiveLattice(), incumbent);
-        const auto stats =
-            probeRootUnderCutoff(root.primals, cutoff, probed_lower, probed_upper, total_work);
+        const auto stats = probeRootUnderCutoff(root.primals, cutoff, /*continuous_bounds=*/false,
+                                                probed_lower, probed_upper, total_work);
         if (stats) {
             feasible = !stats->infeasible;
             if (feasible && stats->columns_fixed > 0) {
@@ -110,25 +118,24 @@ bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved)
     if (!rootRestartAllowed(incumbent, root_bound, presolved)) {
         return false;
     }
-    const auto [fixed, integers] = countFixedIntegers(problem_);
-    // HiGHS 1.16.1 restarts after its root cut loop at 2.5% of the integer
-    // columns, or at any of them the first time. Here the first needs 2.5%
-    // too: with 0.6% fixed neos-860300 got worse, and a second root costs time.
-    return fixed > 0 && static_cast<Real>(fixed) >= 0.025 * static_cast<Real>(integers);
+    return enoughFixed(countFixedIntegers(problem_)) || bigMRestartDue();
 }
 
 MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solution,
                                     double root_work, Real root_bound, IncumbentObserver observer) {
-    const auto [fixed, integers] = countFixedIntegers(problem_);
+    const FixedIntegers count = countFixedIntegers(problem_);
+    const auto [fixed, integers] = count;
+    const bool for_big_ms = !enoughFixed(count);
     ++root_restart_stats_.restarts;
     root_restart_stats_.columns_fixed += fixed;
+    root_restart_stats_.for_big_ms += for_big_ms ? 1 : 0;
     if (verbose_) {
         log_.log(
-            "\nRoot restart %d: %d of %d integer columns fixed (%.1f%%), presolving "
+            "\nRoot restart %d: %d of %d integer columns fixed (%.1f%%)%s, presolving "
             "%d rows, %d cols again (times below count from here)\n",
             root_restart_stats_.restarts, fixed, integers,
-            100.0 * static_cast<double>(fixed) / static_cast<double>(integers), problem_.num_rows,
-            problem_.num_cols);
+            100.0 * static_cast<double>(fixed) / static_cast<double>(integers),
+            for_big_ms ? " and smaller big-Ms" : "", problem_.num_rows, problem_.num_cols);
     }
     struct RestoreRun {
         MipSolver& solver;

@@ -231,6 +231,10 @@ Probing, restarts and learning at the root (MIP):
                                           cutoff after the root (default on)
   --cutoff-probing-work N                 Work limit of --cutoff-probing. 0 is no limit (default
                                           200000000)
+  --[no-]cutoff-probing-continuous-bounds
+                                          Keep the bounds that --cutoff-probing finds for continuous
+                                          columns, and restart once when they make the big-Ms enough
+                                          smaller (default off)
   --[no-]root-restart                     Presolve and solve again when the root fixes enough
                                           integer columns (default on)
   --early-root-restart                    Test for a restart before the root cut loop too (default

@@ -476,6 +476,12 @@ struct MipCutoffProbingStats {
     Real bound_after = -kInf;
     bool incumbent_optimal = false;  // Nothing better than the incumbent was left.
     double time_seconds = 0.0;
+    /// With setCutoffProbingContinuousBounds(): the pass, kept or not, that shrank
+    /// the big-Ms most, the most that one whose bounds were kept did, and the
+    /// measure's part of time_seconds.
+    BigMShrink big_m;
+    Real big_m_shrink_kept = 0.0;
+    double big_m_seconds = 0.0;
 };
 
 /// Root restarts (#764): the reduced model, with the root's global fixings,
@@ -484,6 +490,7 @@ struct MipRootRestartStats {
     Int restarts = 0;
     Int columns_fixed = 0;  // Integer columns fixed at a restart, summed over them.
     Int before_cuts = 0;    // Restarts ahead of the cut loop (#918).
+    Int for_big_ms = 0;     // Restarts for smaller big-Ms alone (#1179), at most one.
     // Integer columns fixed ahead of the cut loop, those undone for being too
     // few included, summed over the runs.
     Int columns_fixed_before_cuts = 0;

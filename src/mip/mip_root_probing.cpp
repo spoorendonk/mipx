@@ -13,11 +13,17 @@
 
 namespace mipx {
 
-std::optional<CutoffProbingStats> MipSolver::probeRootUnderCutoff(std::span<const Real> primals,
-                                                                  Real cutoff,
-                                                                  std::vector<Real>& lower,
-                                                                  std::vector<Real>& upper,
-                                                                  double& total_work) {
+namespace {
+
+// The share of the integer columns whose fixing calls for a restart
+// (wantRootRestart()), taken over for the rows: both restarts cost the same.
+constexpr Real kMinBigMShrink = 0.025;
+
+}  // namespace
+
+std::optional<CutoffProbingStats> MipSolver::probeRootUnderCutoff(
+    std::span<const Real> primals, Real cutoff, bool continuous_bounds, std::vector<Real>& lower,
+    std::vector<Real>& upper, double& total_work) {
     std::vector<Index> candidates;
     for (Index j = 0; j < problem_.num_cols; ++j) {
         if (isBinaryColumn(problem_, j) && !isIntegral(primals[j], kIntTol)) {
@@ -33,7 +39,8 @@ std::optional<CutoffProbingStats> MipSolver::probeRootUnderCutoff(std::span<cons
     const auto stats = probeUnderCutoff(
         problem_, candidates, cutoff, lower, upper,
         {.work_limit = cutoff_probing_work_limit_ > 0 ? cutoff_probing_work_limit_ - spent : 0,
-         .deadline = Deadline::after(timeLeft())});
+         .deadline = Deadline::after(timeLeft()),
+         .continuous_bounds = continuous_bounds});
     ++cutoff_probing_stats_.passes;
     sum.variables_probed += stats.variables_probed;
     sum.infeasible_up += stats.infeasible_up;
@@ -69,6 +76,48 @@ void MipSolver::updateObjectiveLattice() {
     }
 }
 
+Real MipSolver::recordBigMShrink(std::span<const Real> lower, std::span<const Real> upper,
+                                 double& total_work) {
+    const auto start = SolveClock::now();
+    auto& stats = cutoff_probing_stats_;
+    // It shares the work limit of the passes.
+    const std::uint64_t spent = stats.probing.work;
+    if (cutoff_probing_work_limit_ > 0 && spent >= cutoff_probing_work_limit_) {
+        return 0.0;
+    }
+    const BigMShrink shrink = measureBigMShrink(
+        problem_, lower, upper,
+        {.work_limit = cutoff_probing_work_limit_ > 0 ? cutoff_probing_work_limit_ - spent : 0,
+         .deadline = Deadline::after(timeLeft())});
+    stats.probing.work += shrink.work;
+    total_work += static_cast<double>(shrink.work) * kProbingWorkUnit;
+    if (shrink.columns_narrowed == 0) {
+        return 0.0;
+    }
+    if (stats.big_m.columns_narrowed == 0 || shrink.shrink > stats.big_m.shrink) {
+        stats.big_m = shrink;
+    }
+    const double seconds = std::chrono::duration<double>(SolveClock::now() - start).count();
+    stats.big_m_seconds += seconds;
+    if (verbose_) {
+        log_.log(
+            "Cutoff probing: continuous bounds: %d columns narrowed (%d made finite, the others by "
+            "%.1f%%), smaller big-M in %d of %d rows, shrink %.2f%%%s, %.3fs\n",
+            shrink.columns_narrowed, shrink.columns_made_finite, 100.0 * shrink.width_share,
+            shrink.rows, problem_.num_rows, 100.0 * shrink.shrink,
+            shrink.shrink >= kMinBigMShrink ? " (enough)"
+            : shrink.complete               ? ""
+                                            : " (cut by a limit)",
+            seconds);
+    }
+    return shrink.shrink;
+}
+
+bool MipSolver::bigMRestartDue() const {
+    return cutoff_probing_stats_.big_m_shrink_kept >= kMinBigMShrink &&
+           root_restart_stats_.for_big_ms == 0;
+}
+
 MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolver& lp,
                                                                 Real incumbent, RootRelaxation root,
                                                                 double& total_work) {
@@ -87,8 +136,9 @@ MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolve
     const auto lattice = currentObjectiveLattice();
     std::vector<Real> lower;
     std::vector<Real> upper;
-    const auto pass = probeRootUnderCutoff(root.primals, probingCutoff(lattice, incumbent), lower,
-                                           upper, total_work);
+    const auto pass =
+        probeRootUnderCutoff(root.primals, probingCutoff(lattice, incumbent),
+                             cutoff_probing_continuous_bounds_, lower, upper, total_work);
     if (!pass) {
         return finish(CutoffProbingOutcome::Unchanged);
     }
@@ -98,8 +148,11 @@ MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolve
     }
     // A pass that fixes no column leaves the root as it was (#772). The
     // integer bounds such a pass only tightens did not move the root bound in
-    // #763's held-out check, yet changed the tree's path there and lost.
-    if (stats.columns_fixed == 0) {
+    // #763's held-out check, yet changed the tree's path there and lost. One
+    // that makes the big-Ms smaller is worth a restart (#1179).
+    const Real big_m_shrink =
+        cutoff_probing_continuous_bounds_ ? recordBigMShrink(lower, upper, total_work) : 0.0;
+    if (stats.columns_fixed == 0 && big_m_shrink < kMinBigMShrink) {
         return finish(CutoffProbingOutcome::Unchanged);
     }
 
@@ -134,6 +187,7 @@ MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolve
         return finish(CutoffProbingOutcome::Unchanged);
     }
     total.columns_tightened += static_cast<Int>(tightened.size());
+    total.big_m_shrink_kept = std::max(total.big_m_shrink_kept, big_m_shrink);
     root.bound = result.objective;
     root.primals = lp.getPrimalValues();
     root.basis = lp.getBasis();

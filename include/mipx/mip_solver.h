@@ -1177,6 +1177,19 @@ public:
     [[nodiscard]] std::uint64_t getCutoffProbingWorkLimit() const {
         return cutoff_probing_work_limit_;
     }
+    /// Cutoff probing after the root keeps the bounds it finds for continuous
+    /// columns too, and the root restarts, once in a solve, if they make the
+    /// big-Ms of the rows enough smaller: by 2.5%, as measureBigMShrink() has it.
+    /// A pass that does so is kept also if it fixes no column. The bounds hold
+    /// for points better than the incumbent only, as the fixings do. Needs
+    /// setCutoffProbing(), and for the restart setRootRestart(). It runs before
+    /// the tree and is the same at any number of threads. Off by default.
+    void setCutoffProbingContinuousBounds(bool enabled) {
+        cutoff_probing_continuous_bounds_ = enabled;
+    }
+    [[nodiscard]] bool getCutoffProbingContinuousBounds() const {
+        return cutoff_probing_continuous_bounds_;
+    }
     /// Presolve the reduced model again and restart on it when the root's
     /// global fixings settle at least 2.5% of the integer columns (#764).
     /// On by default. It needs presolve, and is skipped with native SOS and
@@ -2024,8 +2037,9 @@ private:
     /// One pass of probeUnderCutoff() on the root LP `lp`, which holds
     /// root.basis. Unchanged: problem_'s bounds, `lp`'s bounds and basis and
     /// `root` are as they were; `lp` is untouched unless a re-solve was cut
-    /// short (a pass that fixes no column never re-solves). Its probing work
-    /// is still added to `total_work`. Refreshed: the pass fixed a column,
+    /// short (a pass that is not kept never re-solves). Its probing work is
+    /// still added to `total_work`. Refreshed: the pass was kept, as it fixed a
+    /// column or shrank the big-Ms enough (setCutoffProbingContinuousBounds()),
     /// problem_'s bounds are tighter and `root` is the optimum under them.
     /// IncumbentOptimal: nothing better than the incumbent is left, and
     /// problem_, `lp` and `root` are no longer of use.
@@ -2036,8 +2050,12 @@ private:
     /// what is left of its work limit and added to cutoff_probing_stats_.
     /// problem_ is only read. Empty if there was nothing to probe.
     [[nodiscard]] std::optional<CutoffProbingStats> probeRootUnderCutoff(
-        std::span<const Real> primals, Real cutoff, std::vector<Real>& lower,
-        std::vector<Real>& upper, double& total_work);
+        std::span<const Real> primals, Real cutoff, bool continuous_bounds,
+        std::vector<Real>& lower, std::vector<Real>& upper, double& total_work);
+    /// The shrink that measureBigMShrink() gives the bounds a pass found, added
+    /// to cutoff_probing_stats_ and logged.
+    [[nodiscard]] Real recordBigMShrink(std::span<const Real> lower, std::span<const Real> upper,
+                                        double& total_work);
     /// The root LP's optimum as fixBeforeCuts() reads it, all of one basis.
     struct RootPoint {
         Real bound;
@@ -2053,7 +2071,11 @@ private:
     /// Whether a root restart is possible, however much is fixed. `presolved`:
     /// this run's presolve reduced its model.
     [[nodiscard]] bool rootRestartAllowed(Real incumbent, Real root_bound, bool presolved) const;
-    /// Whether the root's fixings in problem_'s bounds call for a restart.
+    /// Whether the big-Ms that this run's cutoff probing shrank call for the one
+    /// restart they get in a solve.
+    [[nodiscard]] bool bigMRestartDue() const;
+    /// Whether the root's fixings in problem_'s bounds, or its smaller big-Ms,
+    /// call for a restart.
     [[nodiscard]] bool wantRootRestart(Real incumbent, Real root_bound, bool presolved) const;
     /// Solves problem_, whose bounds hold the root's global fixings, as a new
     /// model in the time and nodes left. The fixings hold only for solutions
@@ -2476,6 +2498,7 @@ private:
     // (#772). Without that, #763's had 0 better and 4 worse.
     bool cutoff_probing_enabled_ = true;
     std::uint64_t cutoff_probing_work_limit_ = 200'000'000;
+    bool cutoff_probing_continuous_bounds_ = false;
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;
     bool early_root_restart_enabled_ = false;

@@ -48,6 +48,13 @@ struct RootOptions : OptionGroup {
         lenientUnsigned("N"),
         &MipSolver::getCutoffProbingWorkLimit,
         &MipSolver::setCutoffProbingWorkLimit};
+    Option<bool> cutoff_probing_continuous{
+        *this,
+        {"--[no-]cutoff-probing-continuous-bounds",
+         "Keep the bounds that --cutoff-probing finds for continuous columns, and restart once "
+         "when they make the big-Ms enough smaller"},
+        &MipSolver::getCutoffProbingContinuousBounds,
+        &MipSolver::setCutoffProbingContinuousBounds};
     Option<bool> root_restart{
         *this,
         {"--[no-]root-restart",
