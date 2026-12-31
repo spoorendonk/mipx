@@ -496,3 +496,13 @@ def test_the_list_and_the_sources_are_sound() -> None:
         assert row["status"] in ("optimal", "best", "unknown")
         assert (row["optimum"] == "") == (row["status"] == "unknown")
         assert len(row["sha256"]) == 64
+    instances: dict[tuple[str, str], set[str]] = {}
+    for name, row in listed.items():
+        if name.startswith("netdesign-"):  # both formulations or neither, with one optimum
+            other = listed[name.replace("-weak", "-strong")]
+            assert all(row[f] == other[f] for f in ("part", "status", "optimum"))
+        instance = pt.candidate(name).group or name
+        instances.setdefault((dmiplib.problem_type(name), row["part"]), set()).add(instance)
+    for kind in pt.TYPES:
+        assert 10 <= len(instances[kind, "time"]) <= 20
+        assert 1 <= len(instances[kind, "gap"]) <= 5

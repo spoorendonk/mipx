@@ -570,10 +570,10 @@ python3 tests/perf/problem_types.py screen --data DATA --models MODELS \
 
 `problem_types_models.csv` lists the models: the SHA-256 of the MPS file, the
 known value, and the `part`, `time` or `gap`, empty for a model that is drawn but
-not in the set. `write` makes the same bytes on every machine and checks them;
-with `--all` it writes the models in no part too (174 in all, 0.3 GB). `score` and
-RESULTS.csv are D-MIPLIB's, above. `screen` fetches and writes what is missing and
-runs `run_miplib_benchmark.py --list` on every model listed: the two solves of a
+not in the set. `write` makes the same bytes on every machine and checks them:
+the 125 models of the set, 278 MB, and with `--all` the 49 in no part too.
+`score` and RESULTS.csv are D-MIPLIB's, above. `screen` fetches and writes what is
+missing and runs `run_miplib_benchmark.py --list` on every model listed: the two solves of a
 model one after the other in a job slot, a row per solve in `OUT/rows.csv`, and
 each final point kept and checked on the MPS file. The same command goes on with a
 run that was cut.
@@ -582,7 +582,7 @@ run that was cut.
 |---|---|---|---|
 | `jobshop` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/jobshopinfo.html) | an order binary a pair of operations; each big-M from the time windows that a greedy schedule's length allows | the first 7 to 9 jobs of an instance, or all 10; 5 or 10 machines |
 | `location` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/capinfo.html), capa to capc | customers split over warehouses, or each served by one | 50x200 to 100x1000 sites and customers |
-| `landing` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/airlandinfo.html) | an order binary a pair of planes, time windows, 1 to 3 runways | 10 to 150 planes |
+| `landing` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/airlandinfo.html) | an order binary a pair of planes, time windows, 1 to 3 runways | 15 to 150 planes |
 | `assign` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/gapinfo.html), gapa to gapd | generalised assignment | 5 to 20 agents, 100 or 200 jobs |
 | `netdesign` | [Canad](https://commalab.di.unipi.it/datasets/mmcf/) | arc flows of several commodities, `weak`, or `strong` with a row a commodity and arc | 10 to 30 nodes, 10 to 400 commodities |
 | `lotsize` | [Suerie](https://www.suerie.de/testsets.html) | several items on one machine, with setups carried over to the next period | 4 to 30 items, 15 to 30 periods |
@@ -595,12 +595,15 @@ run that was cut.
   at 100x1000 from OR-Library's `capopt.txt`, landing with all planes from Tables 1
   and 2 of Awasthi, Kramer and Lässig
   ([arXiv:1311.2880](https://arxiv.org/abs/1311.2880)), lot sizing from the tables
-  in Suerie's archive. The status is `optimal` where the value is proven, for lot
-  sizing where the table's bound meets it, and `best` otherwise. Models without a
-  published value have the status `unknown`. Assignment and network design have published values
-  too, but no table of them could be read, so none is entered. For a `best` or
-  `unknown` model the report holds both solvers' bounds and claims to the best
-  checked point of the two, or to the published value if that is better.
+  in Suerie's archive. The other values are the best checked points of the screen,
+  also where such a point was better than the published value, as for 14 of the
+  lot sizing models. The status is `optimal` where the value is proven: in the
+  publication, for lot sizing by the table's bound; or in the screen, where both
+  solvers claimed the value and HiGHS's bound met it (rounded up for job shop and
+  assignment, whose optima are whole numbers). It is `best` otherwise, also where
+  HiGHS claimed the value only within its gap of 0.01 %, or mipx alone proved it:
+  there the report holds both solvers to the best checked point of the two, if
+  that is better.
 - **Cut instances:** a location model with fewer than the 1000 customers has its
   capacities and fixed costs reduced in the same proportion; at their full size no
   capacity would matter.
@@ -611,11 +614,27 @@ run that was cut.
 - **Network design** has two formulations of each instance, with the same optimum:
   the 30 models drawn are 15 instances. The choice of the set takes both or
   neither, and counts them as one.
-- **Not chosen yet:** the 174 models are the draw, up to 30 a type, seeded with
-  `1173 <type>`. None is in a part before the screen has run, so `write` without
-  `--all` or a name writes nothing yet.
+- **The choice:** from 174 models drawn, up to 30 a type, with the seed
+  `1173 <type>`, by a screen of main at 46565d24 and HiGHS 1.16.1, one thread,
+  120 s. An instance that one of the two solves in 1 to 120 s is for the `time`
+  part, one that neither solves for the `gap` part; which of them was faster was
+  not looked at. Of these, at most 20 and 5 a type were taken, going round the
+  sizes, with the seed `1173 <type> <part>`. In no part: 29 instances that were
+  solved, but by neither in 1 to 120 s, and 20 past these numbers.
 
-Read by: nothing yet.
+| Type | Instances in `time` | in `gap` |
+|---|---:|---:|
+| `jobshop` | 20 | 3 |
+| `location` | 20 | 5 |
+| `landing` | 11 | 5 |
+| `assign` | 11 | 5 |
+| `netdesign`, two models each | 10 | 5 |
+| `lotsize` | 10 | 5 |
+
+An arm takes about an hour of one thread for each part, at 120 s a model.
+
+Read by: no change of a default yet. The screen that chose the set also read it
+once, mipx against HiGHS (#1173).
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.
