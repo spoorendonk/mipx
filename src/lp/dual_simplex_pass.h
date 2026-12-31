@@ -10,9 +10,11 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace mipx {
@@ -34,13 +36,125 @@ struct RowUpdateScratch {
     }
 };
 
+// The vectors that outlive a pass (DualSimplexSolver::pass_buffers_). A pass
+// takes them over when it begins and hands them back when it ends, and
+// prepare() undoes what the last one wrote, by its lists of written entries.
+// So each list has to cover its vector's entries whenever a pass returns; a
+// pass that an exception ends hands nothing back.
+struct DualSimplexSolver::PassBuffers {
+    // All vectors as a pass finds them at its start, for this many rows and
+    // structurals. The costs' and the bounds' are filled where they are used.
+    void prepare(Index rows, Index cols);
+
+    // Columns the primal path's ray guard priced out (#241, #319) stay out of
+    // pricing until the basis changes: guard_priced[k] == basis_epoch. Their
+    // reduced costs are kept as priced, not zeroed, so the reported ones stay
+    // c - A^T y of the reported duals.
+    // -1 says that the guard never did so in this pass; guard_marked lists
+    // the other columns.
+    std::vector<Int> guard_priced;
+    std::vector<Index> guard_marked;
+    std::vector<Index> pivot_taboo_vars;
+    // By row, see Pass::row_bounds_valid, row_x_valid and row_m_gen.
+    std::vector<Real> row_lb;
+    std::vector<Real> row_ub;
+    std::vector<Real> row_x;
+    std::vector<Real> row_m;
+    // HiGHS's backtracking basis (HEkk::putBacktrackingBasis and
+    // getNonsingularInverse, #860): the basis of the last
+    // factorization that succeeded, with its nonbasic values and pricing
+    // weights. A basis that then factors singular goes back to it, and the LU
+    // takes half the updates it had until the next factorization succeeds.
+    // Without it, the crash basis below starts the pass over: on pilot87 a
+    // singular basis 340 primal pivots past the optimum of the perturbed
+    // costs cost 14000 more iterations. The positions in both lists follow
+    // from them and are not saved.
+    struct BacktrackBasis {
+        bool saved = false;
+        bool weights_valid = false;
+        bool dse_active = false;
+        std::vector<Index> basis;
+        std::vector<Index> nonbasic;
+        std::vector<BasisStatus> var_status;
+        std::vector<Real> primal;
+        std::vector<Real> weights;
+        std::vector<std::uint8_t> row_exact;
+    } backtrack;
+    // CHUZR's short list, see Pass::short_live.
+    std::vector<Index> short_rows;
+    std::vector<Real> short_scores;
+    std::vector<Index> short_slot;
+    std::vector<Real> short_nth;  // scratch of the build
+    // See Pass::has_cost_perturb, costs_moved and has_cost_shift.
+    std::vector<Real> cost_perturb;
+    std::vector<Real> obj_at_entry;
+    std::vector<Real> cost_shift;
+    // Work vectors for the iteration.
+    std::vector<Real> base_var_lower;
+    std::vector<Real> base_var_upper;
+    SparseWorkVector pivot_row_alpha;
+    // See Pass::nonbasic_rows_built.
+    NonbasicRowMatrix nonbasic_rows;
+    std::vector<char> nonbasic_rows_mask;
+    std::vector<Real> pivot_col;
+    // Sparse index list of nonzero entries in pivot_col, populated after FTRAN.
+    // Used by incremental infeasibility updates to avoid O(m) scans.
+    std::vector<Index> pivot_col_nz;
+    // Every exactly nonzero entry of pivot_col (a superset of pivot_col_nz),
+    // for the primal and Devex updates, which must see the same entries a
+    // dense loop does to give the same values.
+    std::vector<Index> pivot_col_support;
+    // The entries of pivot_col_support not in pivot_col_nz: moved by the
+    // dual phase's primal update but not reclassified, so their merit is
+    // refreshed on its own (#561).
+    std::vector<Index> pivot_col_tiny;
+    // pivot_col's pattern from its last FTRAN (pivot_col is zero elsewhere),
+    // so the next column clears and is built by it, not over all rows.
+    std::vector<Index> pivot_col_pattern;
+    IndexSorter pivot_col_sorter;
+    LuWorkVector btran_work;
+    SparseWorkVector pricing_reduced_cost;
+    // Columns the bound-flipping ratio test moved this iteration. A flip is
+    // dual feasible only with the dual step that follows it, so a pivot
+    // abandoned after the flips puts them back.
+    std::vector<Index> bfrt_flipped;
+    // Each flip's move, new value less old, beside bfrt_flipped.
+    std::vector<Real> bfrt_flip_delta;
+    // bfrt_sparse_flip_update: B^{-1} of the flipped columns' combined move
+    // and its pattern (zero elsewhere), and a mark per row for building it.
+    std::vector<Real> flip_col;
+    std::vector<Index> flip_pattern;
+    std::vector<char> flip_mark;
+    // Column 2-norms for pivot quality scoring in ratio tests.
+    // col_norms[k] = ||a_k||_2 for structural columns, 1.0 for slacks.
+    std::vector<Real> col_norms;
+    // What col_norms was made from: the sums of squares over the first
+    // norm_rows rows of the matrix with this serial (0 is none's, as a load
+    // bumps it). Appended rows add to the sums in the order of a fresh sum.
+    std::vector<Real> col_norm_sums;
+    Index norm_rows = 0;
+    std::uint64_t norm_serial = 0;
+    Real max_col_norm{};
+    // See Pass::use_primal_devex.
+    std::vector<Real> primal_devex_w;
+    std::vector<char> primal_devex_ref;
+    // Maintained sparse infeasible-row tracking for CHUZR.
+    // infeasible_rows holds indices of rows currently primal-infeasible.
+    // infeasible_pos[i] is the position of row i in infeasible_rows (-1 if absent).
+    // This enables O(1) swap-erase removal in updateRowsInfeasibility.
+    std::vector<Index> infeasible_rows;
+    std::vector<Index> infeasible_pos;
+};
+
 // Lives for one call of solveFromCurrentBasis(). `s` is the solver, whose
-// members the pass reads and writes; what is declared here ends with the pass.
-struct DualSimplexSolver::Pass {
+// members the pass reads and writes; what is declared here ends with the pass,
+// what PassBuffers declares goes back to the solver.
+struct DualSimplexSolver::Pass : DualSimplexSolver::PassBuffers {
     DualSimplexSolver& s;
     const Deadline& deadline;
 
-    Pass(DualSimplexSolver& solver, const Deadline& limit) : s(solver), deadline(limit) {}
+    Pass(DualSimplexSolver& solver, const Deadline& limit)
+        : PassBuffers(takeBuffers(solver)), s(solver), deadline(limit) {}
     Pass(const Pass&) = delete;
     Pass& operator=(const Pass&) = delete;
     // A pass that ends on a lowered limit leaves the LU its own limit.
@@ -48,7 +162,13 @@ struct DualSimplexSolver::Pass {
         if (backtrack_limit_lowered) {
             s.lu_.setMaxUpdates(lu_update_limit);
         }
+        if (std::uncaught_exceptions() == exceptions_at_start) {
+            *s.pass_buffers_.buffers = std::move(static_cast<PassBuffers&>(*this));
+        }
     }
+    // The solver's buffers, which it is left without until the pass ends.
+    static PassBuffers takeBuffers(DualSimplexSolver& solver);
+    int exceptions_at_start = std::uncaught_exceptions();
 
     LpResult run();
 
@@ -112,12 +232,8 @@ struct DualSimplexSolver::Pass {
     bool runTriangularCrash();
     Int lu_update_limit{};
     bool cold_start{};
-    // Columns the primal path's ray guard priced out (#241, #319) stay out of
-    // pricing until the basis changes: guard_priced[k] == basis_epoch. Their
-    // reduced costs are kept as priced, not zeroed, so the reported ones stay
-    // c - A^T y of the reported duals.
+    // The basis changes in this pass, for guard_priced and the taboo below.
     Int basis_epoch = 0;
-    std::vector<Int> guard_priced;
     bool guard_fired_since_duals = false;
     bool guardPriced(Index k);
     // The row whose repair pivot was rejected as numerically zero on fresh
@@ -137,7 +253,6 @@ struct DualSimplexSolver::Pass {
     Index pivot_taboo_row = -1;
     Index pivot_taboo_leaving = -1;
     Int pivot_taboo_epoch = -1;
-    std::vector<Index> pivot_taboo_vars;
     bool pivotTabooApplies(Index row);
     bool isPivotTaboo(Index k);
     // The basic variables' effective bounds by row, each the base bound with
@@ -148,8 +263,6 @@ struct DualSimplexSolver::Pass {
     // A factorization (whose repair may change basis_) and a perturbation
     // change mark them stale. A stale copy is rebuilt before its next use.
     // The basis swaps update their own row.
-    std::vector<Real> row_lb;
-    std::vector<Real> row_ub;
     bool row_bounds_valid = false;
     // The shift arrays the copy was built with. The loop samples them once
     // per iteration, so a perturbation switched on or off mid-iteration
@@ -163,7 +276,6 @@ struct DualSimplexSolver::Pass {
     // and a factorization (whose repair may change basis_) make the copy
     // stale; it is rebuilt before its next use. The basis swaps refresh their
     // row. No other write in the loop touches a basic value.
-    std::vector<Real> row_x;
     bool row_x_valid = false;
     std::uint64_t row_x_epoch = 0;
     // CHUZR's merit by row (#561): for each row of the infeasible set,
@@ -174,30 +286,8 @@ struct DualSimplexSolver::Pass {
     // pivot column's tiny entries (moved, not reclassified) are refreshed.
     // A rebuild of row_x or of the row bounds, or a primal-phase update,
     // bumps merit_inputs_gen; CHUZR then refreshes the set's merits first.
-    std::vector<Real> row_m;
     std::uint64_t merit_inputs_gen = 0;
     std::uint64_t row_m_gen = ~std::uint64_t{0};
-    // HiGHS's backtracking basis (HEkk::putBacktrackingBasis and
-    // getNonsingularInverse, #860): the basis of the last
-    // factorization that succeeded, with its nonbasic values and pricing
-    // weights. A basis that then factors singular goes back to it, and the LU
-    // takes half the updates it had until the next factorization succeeds.
-    // Without it, the crash basis below starts the pass over: on pilot87 a
-    // singular basis 340 primal pivots past the optimum of the perturbed
-    // costs cost 14000 more iterations.
-    struct BacktrackBasis {
-        bool saved = false;
-        bool weights_valid = false;
-        bool dse_active = false;
-        std::vector<Index> basis;
-        std::vector<Index> nonbasic;
-        std::vector<Index> basis_pos;
-        std::vector<Index> nonbasic_pos;
-        std::vector<BasisStatus> var_status;
-        std::vector<Real> primal;
-        std::vector<Real> weights;
-        std::vector<std::uint8_t> row_exact;
-    } backtrack;
     bool backtrack_limit_lowered = false;
     void putBacktrackingBasis();
     void getBacktrackingBasis();
@@ -213,10 +303,6 @@ struct DualSimplexSolver::Pass {
     // column's and its flips' rows, and clamps the weight of devex_clamp_row_,
     // and each is then scored again (noteShortRows); anything that rewrites
     // more of them clears short_live.
-    std::vector<Index> short_rows;
-    std::vector<Real> short_scores;
-    std::vector<Index> short_slot;
-    std::vector<Real> short_nth;  // scratch of the build
     Real short_cutoff = 0.0;
     bool short_live = false;
     bool short_built = false;  // a list was built and its service not yet judged
@@ -250,7 +336,6 @@ struct DualSimplexSolver::Pass {
     // goes through the rows (cost_perturbation_logical_jitter, #428), on by
     // default under pure DSE only (#642), and the other shapes of #428 are
     // opt-in. The perturbation comes off once the perturbed LP is optimal.
-    std::vector<Real> cost_perturb;
     bool has_cost_perturb = false;
     // Whether the start-of-pass perturbation below was made, as opposed to
     // only stall shifts; the box pass stops at its optimum only with that one.
@@ -259,10 +344,8 @@ struct DualSimplexSolver::Pass {
     // off by subtraction mid-solve, which leaves a few ulps behind; at exit,
     // with all of them off, the costs are put back exactly from this copy so
     // the drift does not build up over warm re-solves.
-    std::vector<Real> obj_at_entry;
     bool costs_moved = false;
     // Cost shifting for dual feasibility (Phase 1), applied further down.
-    std::vector<Real> cost_shift;
     bool has_cost_shift = false;
     // Charge (#651): the copy of the costs and the shifts' zeroing.
     std::uint64_t num_cols_u{};
@@ -298,10 +381,6 @@ struct DualSimplexSolver::Pass {
     std::optional<LpResult> startCosts();
 
     // ---- startLoop() ----
-    // Work vectors for the iteration.
-    std::vector<Real> base_var_lower;
-    std::vector<Real> base_var_upper;
-    SparseWorkVector pivot_row_alpha;
     // pivot_row_alpha's entries on structurals, from its last assembly.
     std::size_t pivot_row_structurals = 0;
     // The row price's nonbasic-first row copy (row_price_nonbasic_only,
@@ -314,7 +393,6 @@ struct DualSimplexSolver::Pass {
     // (#1145), as a node LP of a few pivots never earns one back: a full row
     // counts the basic columns' share of its entries, and a pivot takes off
     // the copy's upkeep. All in entries passed over, as the work is charged.
-    NonbasicRowMatrix nonbasic_rows;
     std::uint64_t nonbasic_rows_build_work{};
     Real nonbasic_rows_saving = 0.0;
     // The basic columns' entries: counted once a factorization, as one can put
@@ -326,53 +404,19 @@ struct DualSimplexSolver::Pass {
     Real nonbasicRowsUpkeep(Index var);
     // Whether pivot_row_alpha was last assembled over the nonbasics only.
     bool pivot_row_nonbasic_only = false;
-    std::vector<char> nonbasic_rows_mask;
     bool nonbasic_rows_built = false;
     uint64_t nonbasic_rows_serial = 0;
     bool nonbasicRowsCurrent();
     const NonbasicRowMatrix& nonbasicRows();
     void pivotNonbasicRows(Index entering, Index leaving);
-    std::vector<Real> pivot_col;
-    // Sparse index list of nonzero entries in pivot_col, populated after FTRAN.
-    // Used by incremental infeasibility updates to avoid O(m) scans.
-    std::vector<Index> pivot_col_nz;
-    // Every exactly nonzero entry of pivot_col (a superset of pivot_col_nz),
-    // for the primal and Devex updates, which must see the same entries a
-    // dense loop does to give the same values.
-    std::vector<Index> pivot_col_support;
-    // The entries of pivot_col_support not in pivot_col_nz: moved by the
-    // dual phase's primal update but not reclassified, so their merit is
-    // refreshed on its own (#561).
-    std::vector<Index> pivot_col_tiny;
-    // pivot_col's pattern from its last FTRAN (pivot_col is zero elsewhere),
-    // so the next column clears and is built by it, not over all rows.
-    std::vector<Index> pivot_col_pattern;
-    IndexSorter pivot_col_sorter;
-    SparseWorkVector btran_work;
     void updateRowDuals(Real theta_d);
     void ftranPivotColumn(Index entering);
-    SparseWorkVector pricing_reduced_cost;
-    // Columns the bound-flipping ratio test moved this iteration. A flip is
-    // dual feasible only with the dual step that follows it, so a pivot
-    // abandoned after the flips puts them back.
-    std::vector<Index> bfrt_flipped;
-    // Each flip's move, new value less old, beside bfrt_flipped.
-    std::vector<Real> bfrt_flip_delta;
     void undoBoundFlips();
-    // bfrt_sparse_flip_update: B^{-1} of the flipped columns' combined move
-    // and its pattern (zero elsewhere), and a mark per row for building it.
-    std::vector<Real> flip_col;
-    std::vector<Index> flip_pattern;
-    std::vector<char> flip_mark;
-    // Column 2-norms for pivot quality scoring in ratio tests.
-    // col_norms[k] = ||a_k||_2 for structural columns, 1.0 for slacks.
-    std::vector<Real> col_norms;
     bool use_dual_phase_norm_weight{};
     // Static entering-score normalization for primal-feasible/dual-infeasible phase:
     // score(k) = rc(k)^2 / col_norm(k), where slacks have norm 1.
     // Reuse col_norms which stores ||a_k||_2 (same data dual_phase_col_norm_sq used).
     std::vector<Real>& dual_phase_col_norm_sq = col_norms;
-    Real max_col_norm{};
     // Primal Devex (#266, opt-in) for the primal pivots of the
     // primal-feasible phase, which re-solves after addCols spend their
     // pivots on (Harris 1973; Forrest & Goldfarb 1992, sec. 3). A reference
@@ -386,16 +430,8 @@ struct DualSimplexSolver::Pass {
     // enters, as in the reference.
     bool use_primal_devex{};
     std::size_t devex_size{};
-    std::vector<Real> primal_devex_w;
-    std::vector<char> primal_devex_ref;
     void resetPrimalDevex();
     Real primalEnteringScore(Index k, Real rc);
-    // Maintained sparse infeasible-row tracking for CHUZR.
-    // infeasible_rows holds indices of rows currently primal-infeasible.
-    // infeasible_pos[i] is the position of row i in infeasible_rows (-1 if absent).
-    // This enables O(1) swap-erase removal in updateRowsInfeasibility.
-    std::vector<Index> infeasible_rows;
-    std::vector<Index> infeasible_pos;
     // Flag: when true, the infeasible set must be fully rebuilt using current
     // perturbed bounds before the next CHUZR scan. Set by any code path that
     // changes bounds or primals globally but cannot call rebuildInfeasibleSet
@@ -533,6 +569,7 @@ struct DualSimplexSolver::Pass {
     bool cutoff_on{};
     void syncCutoffEstimate();
     bool cutoffProved();
+    void updateColumnNorms();
     void startLoop();
 
     // ---- each iteration ----

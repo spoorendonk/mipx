@@ -4,6 +4,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 
+#include <cstddef>
 #include <memory>
 #include <span>
 #include <vector>
@@ -54,8 +55,22 @@ private:
         Int age = 0;
     };
 
+    // A cut that the node's basis needs, install()'s.
+    struct Needed {
+        const Cut* cut;
+        std::size_t place;  // in the node's list
+        BasisStatus status;
+        bool is_row;
+    };
+    /// The entry of `cut` in needed_, or null.
+    [[nodiscard]] Needed* findNeeded(const Cut* cut);
+
     Index first_row_;
     std::vector<Row> rows_;
+    // install()'s scratch, whose memory stays from node to node: the needed
+    // cuts, each once, by address for the search alone, and the basis.
+    std::vector<Needed> needed_;
+    std::vector<BasisStatus> basis_;
 };
 
 }  // namespace mipx

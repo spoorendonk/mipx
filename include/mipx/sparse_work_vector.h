@@ -6,7 +6,10 @@
 #include <bit>
 #include <cassert>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace mipx {
@@ -60,6 +63,29 @@ private:
     std::vector<uint64_t> summary_;
 };
 
+// An allocator whose new elements hold no set value until they are written:
+// resize() then costs nothing for entries that are about to be overwritten.
+template <class T>
+struct UninitializedAllocator : std::allocator<T> {
+    template <class U>
+    struct rebind {
+        using other = UninitializedAllocator<U>;
+    };
+
+    UninitializedAllocator() = default;
+    template <class U>
+    UninitializedAllocator(const UninitializedAllocator<U>&) noexcept {}
+
+    template <class U>
+    void construct(U* p) noexcept {
+        ::new (static_cast<void*>(p)) U;
+    }
+    template <class U, class... Args>
+    void construct(U* p, Args&&... args) {
+        ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+    }
+};
+
 // Dense-addressable work vector with sparse touched-entry tracking.
 // This is intended for hot simplex scratch state where most iterations touch
 // only a small subset of entries, but O(1) random access is still needed.
@@ -69,20 +95,35 @@ private:
 // touch shows in the value they load anyway, with no second array to read and
 // write per entry (#815). A later add() to kCancelled gives what it would have
 // given on zero.
-class SparseWorkVector {
+//
+// `List` holds the touched indices: SparseWorkVector's grows without zeroing,
+// which the row price needs, as it grows the list by every row it adds
+// (#1171), and LuWorkVector's is the one that the LU's pattern solves take.
+template <class List>
+class BasicSparseWorkVector {
 public:
     // Stands for zero in a touched entry: far below every tolerance, and its
     // square is zero.
     static constexpr Real kCancelled = 1e-300;
 
-    SparseWorkVector() = default;
-    explicit SparseWorkVector(Index size) { setup(size); }
+    // Slots that the touched list has beyond size(): addScaled() writes one
+    // past the list, nonzeroIndices() up to eight.
+    static constexpr std::size_t kSpareSlots = 8;
 
+    BasicSparseWorkVector() = default;
+    explicit BasicSparseWorkVector(Index size) { setup(size); }
+
+    // All zero, at `size` entries. Memory that is there stays, and only what
+    // was touched is zeroed.
     void setup(Index size) {
         assert(size >= 0);
-        values_.assign(static_cast<std::size_t>(size), 0.0);
-        touched_indices_.clear();
-        touched_indices_.reserve(static_cast<std::size_t>(size) + 1);  // addScaled()'s spare slot
+        if (touched_indices_.size() > values_.size() / 2) {
+            clearDense();
+        } else {
+            clear();
+        }
+        values_.resize(static_cast<std::size_t>(size), 0.0);
+        touched_indices_.reserve(static_cast<std::size_t>(size) + kSpareSlots);
     }
 
     [[nodiscard]] Index size() const { return static_cast<Index>(values_.size()); }
@@ -165,7 +206,7 @@ public:
     /// Mutable access to the touched-index list for external solvers (e.g.
     /// BTRAN) that write directly into dense() and track nonzeros themselves.
     /// The list must cover every nonzero of dense(): clear() zeroes by it.
-    [[nodiscard]] std::vector<Index>& touchedMut() { return touched_indices_; }
+    [[nodiscard]] List& touchedMut() { return touched_indices_; }
 
     // False for an entry an external solver listed with the value zero.
     [[nodiscard]] bool isTouched(Index i) const {
@@ -182,8 +223,11 @@ private:
     }
 
     std::vector<Real> values_;
-    std::vector<Index> touched_indices_;
+    List touched_indices_;
     IndexSorter sorter_;
 };
+
+using SparseWorkVector = BasicSparseWorkVector<std::vector<Index, UninitializedAllocator<Index>>>;
+using LuWorkVector = BasicSparseWorkVector<std::vector<Index>>;
 
 }  // namespace mipx

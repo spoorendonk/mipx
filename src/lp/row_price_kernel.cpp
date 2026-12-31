@@ -27,7 +27,7 @@ void addScaledBlocks(SparseWorkVector& y, Real scale, std::span<const Index> ind
         return;
     }
     // As in addScaled(): the slot after the list takes the writes not kept.
-    std::vector<Index>& list = y.touchedMut();
+    auto& list = y.touchedMut();
     std::size_t count = list.size();
     list.resize(std::min(count + n, static_cast<std::size_t>(y.size())) + 1);
     Index* const touched = list.data();

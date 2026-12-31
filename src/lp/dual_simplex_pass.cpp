@@ -547,14 +547,67 @@ bool DualSimplexSolver::Pass::isPivotTaboo(Index k) {
     return std::find(pivot_taboo_vars.begin(), pivot_taboo_vars.end(), k) != pivot_taboo_vars.end();
 }
 
+DualSimplexSolver::PassBuffers DualSimplexSolver::Pass::takeBuffers(DualSimplexSolver& solver) {
+    auto& kept = solver.pass_buffers_.buffers;
+    if (kept == nullptr) {
+        kept = std::make_shared<PassBuffers>();
+    }
+    return std::exchange(*kept, PassBuffers{});
+}
+
+void DualSimplexSolver::PassBuffers::prepare(Index rows, Index cols) {
+    const auto m = static_cast<std::size_t>(rows);
+    const auto n = m + static_cast<std::size_t>(cols);
+    for (const Index k : guard_marked) {
+        guard_priced[static_cast<std::size_t>(k)] = -1;
+    }
+    guard_marked.clear();
+    guard_priced.resize(n, -1);
+    pivot_taboo_vars.clear();
+    row_lb.resize(m);
+    row_ub.resize(m);
+    row_x.resize(m);
+    row_m.resize(m);
+    backtrack.saved = false;
+
+    for (const Index i : short_rows) {
+        short_slot[static_cast<std::size_t>(i)] = -1;
+    }
+    short_rows.clear();
+    short_scores.clear();
+    short_slot.resize(m, -1);
+
+    for (const Index i : infeasible_rows) {
+        infeasible_pos[static_cast<std::size_t>(i)] = -1;
+    }
+    infeasible_rows.clear();
+    infeasible_rows.reserve(m);
+    infeasible_pos.resize(m, -1);
+
+    for (const Index i : pivot_col_pattern) {
+        pivot_col[static_cast<std::size_t>(i)] = 0.0;
+    }
+    pivot_col.resize(m, 0.0);
+    for (std::vector<Index>* list :
+         {&pivot_col_pattern, &pivot_col_nz, &pivot_col_support, &pivot_col_tiny}) {
+        list->clear();
+        list->reserve(m);
+    }
+
+    pivot_row_alpha.setup(static_cast<Index>(n));
+    pricing_reduced_cost.setup(static_cast<Index>(n));
+    btran_work.setup(rows);
+    bfrt_flipped.clear();
+    bfrt_flip_delta.clear();
+    flip_pattern.clear();
+}
+
 void DualSimplexSolver::Pass::putBacktrackingBasis() {
     backtrack.saved = true;
     backtrack.weights_valid = s.dse_weights_valid_;
     backtrack.dse_active = s.dse_active_;
     backtrack.basis = s.basis_;
     backtrack.nonbasic = s.nonbasic_;
-    backtrack.basis_pos = s.basis_pos_;
-    backtrack.nonbasic_pos = s.nonbasic_pos_;
     backtrack.var_status = s.var_status_;
     backtrack.primal = s.primal_;
     backtrack.weights = s.devex_weights_;
@@ -577,8 +630,14 @@ void DualSimplexSolver::Pass::putBacktrackingBasis() {
 void DualSimplexSolver::Pass::getBacktrackingBasis() {
     s.basis_ = backtrack.basis;
     s.nonbasic_ = backtrack.nonbasic;
-    s.basis_pos_ = backtrack.basis_pos;
-    s.nonbasic_pos_ = backtrack.nonbasic_pos;
+    std::fill(s.basis_pos_.begin(), s.basis_pos_.end(), -1);
+    for (std::size_t i = 0; i < s.basis_.size(); ++i) {
+        s.basis_pos_[static_cast<std::size_t>(s.basis_[i])] = static_cast<Index>(i);
+    }
+    std::fill(s.nonbasic_pos_.begin(), s.nonbasic_pos_.end(), -1);
+    for (std::size_t i = 0; i < s.nonbasic_.size(); ++i) {
+        s.nonbasic_pos_[static_cast<std::size_t>(s.nonbasic_[i])] = static_cast<Index>(i);
+    }
     s.var_status_ = backtrack.var_status;
     for (const Index k : s.nonbasic_) {
         const std::size_t ks = static_cast<std::size_t>(k);
@@ -1435,7 +1494,7 @@ void DualSimplexSolver::Pass::buildPivotRowAlphaFromWork() {
                 alpha[slack] = -rho_i;
             }
         }
-        std::vector<Index>& touched = pivot_row_alpha.touchedMut();
+        auto& touched = pivot_row_alpha.touchedMut();
         touched.resize(static_cast<std::size_t>(s.numVars()) + 8);
         touched.resize(
             static_cast<std::size_t>(nonzeroIndices(alpha, s.numVars(), touched.data())));
@@ -2034,11 +2093,7 @@ std::optional<LpResult> DualSimplexSolver::Pass::start() {
 
     // Warm-start: primals are already in internal (scaled) coordinates.
     // No re-scaling needed — we keep primals in internal coords at all times.
-    guard_priced.assign(static_cast<std::size_t>(s.numVars()), -1);
-    row_lb.resize(static_cast<std::size_t>(s.num_rows_));
-    row_ub.resize(static_cast<std::size_t>(s.num_rows_));
-    row_x.resize(static_cast<std::size_t>(s.num_rows_));
-    row_m.resize(static_cast<std::size_t>(s.num_rows_));
+    prepare(s.num_rows_, s.num_cols_);
 
     // Barrier crossover can request lower fill for its warm start. Later
     // simplex refactorizations use the usual pivot search.
@@ -2106,7 +2161,6 @@ void DualSimplexSolver::Pass::startPricing() {
     s.dse_window_pivots_ = 0;
     s.highs_dse_switch_ = HighsDseSwitch{};
     s.highs_dse_switch_.iteration0 = s.iterations_;
-    short_slot.assign(static_cast<std::size_t>(s.num_rows_), -1);
     if (kept_weights) {
         s.dse_weights_valid_ = true;  // for this start
     }
@@ -2320,6 +2374,31 @@ std::optional<LpResult> DualSimplexSolver::Pass::startCosts() {
     return std::nullopt;
 }
 
+// col_norms and max_col_norm of the matrix as it is, from the kept sums where
+// all that changed since is rows appended.
+void DualSimplexSolver::Pass::updateColumnNorms() {
+    if (norm_serial != s.matrix_serial_) {
+        col_norm_sums.assign(static_cast<std::size_t>(s.num_cols_), 0.0);
+        norm_rows = 0;
+        norm_serial = s.matrix_serial_;
+    } else if (norm_rows == s.num_rows_) {
+        return;
+    }
+    for (; norm_rows < s.num_rows_; ++norm_rows) {
+        const auto rv = s.matrix_.row(norm_rows);
+        for (Index p = 0; p < rv.size(); ++p) {
+            const Real a = rv.values[p];
+            col_norm_sums[static_cast<std::size_t>(rv.indices[p])] += a * a;
+        }
+    }
+    col_norms.assign(static_cast<std::size_t>(s.numVars()), 1.0);
+    for (std::size_t j = 0; j < col_norm_sums.size(); ++j) {
+        const Real sum = col_norm_sums[j];
+        col_norms[j] = (sum <= kZeroTol) ? 1.0 : std::sqrt(sum);
+    }
+    max_col_norm = col_norms.empty() ? 1.0 : std::ranges::max(col_norms);
+}
+
 // Sizes the work vectors and sets the loop's counters.
 void DualSimplexSolver::Pass::startLoop() {
     base_var_lower.resize(static_cast<std::size_t>(s.numVars()));
@@ -2333,36 +2412,16 @@ void DualSimplexSolver::Pass::startLoop() {
 
     s.chargeWork(ActualWorkStats::Other, num_vars_u);  // the bounds' copy
 
-    pivot_row_alpha.setup(s.numVars());
     nonbasic_rows_build_work = 2 * static_cast<std::uint64_t>(s.matrix_.numNonzeros());
-    pivot_col.assign(s.num_rows_, 0.0);
-    pivot_col_nz.reserve(static_cast<std::size_t>(s.num_rows_));
-    pivot_col_support.reserve(static_cast<std::size_t>(s.num_rows_));
-    pivot_col_tiny.reserve(static_cast<std::size_t>(s.num_rows_));
-    pivot_col_pattern.reserve(static_cast<std::size_t>(s.num_rows_));
-    btran_work.setup(s.num_rows_);
-    pricing_reduced_cost.setup(s.numVars());
     if (s.options_.bfrt_sparse_flip_update) {
-        flip_col.assign(static_cast<std::size_t>(s.num_rows_), 0.0);
-        flip_mark.assign(static_cast<std::size_t>(s.num_rows_), 0);
+        // All zero between two updates, so only new entries need the fill.
+        flip_col.resize(static_cast<std::size_t>(s.num_rows_), 0.0);
+        flip_mark.resize(static_cast<std::size_t>(s.num_rows_), 0);
     }
-    col_norms.assign(static_cast<std::size_t>(s.numVars()), 1.0);
-    std::fill(col_norms.begin(), col_norms.begin() + static_cast<std::size_t>(s.num_cols_), 0.0);
-    for (Index i = 0; i < s.num_rows_; ++i) {
-        auto rv = s.matrix_.row(i);
-        for (Index p = 0; p < rv.size(); ++p) {
-            const Index j = rv.indices[p];
-            const Real a = rv.values[p];
-            col_norms[static_cast<std::size_t>(j)] += a * a;
-        }
-    }
-    for (Index j = 0; j < s.num_cols_; ++j) {
-        Real& norm = col_norms[static_cast<std::size_t>(j)];
-        norm = (norm <= kZeroTol) ? 1.0 : std::sqrt(norm);
-    }
+    updateColumnNorms();
+    // Charged as a fresh sum, whatever was kept: work units pace the search.
     s.chargeWork(ActualWorkStats::Other, num_vars_u + num_cols_u + nnz_u);
     use_dual_phase_norm_weight = s.num_rows_ >= 2000;
-    max_col_norm = col_norms.empty() ? 1.0 : std::ranges::max(col_norms);
     use_primal_devex = s.options_.enable_primal_devex;
     devex_size = use_primal_devex ? static_cast<std::size_t>(s.numVars()) : 0;
     primal_devex_w.assign(devex_size, 1.0);
@@ -2370,8 +2429,6 @@ void DualSimplexSolver::Pass::startLoop() {
     if (use_primal_devex) {
         resetPrimalDevex();
     }
-    infeasible_pos.assign(static_cast<std::size_t>(s.num_rows_), -1);
-    infeasible_rows.reserve(static_cast<std::size_t>(s.num_rows_));
 
     // Initial build of the infeasible set (before bound perturbation is active).
     for (Index i = 0; i < s.num_rows_; ++i) {
@@ -3528,7 +3585,11 @@ DualSimplexSolver::Pass::Flow DualSimplexSolver::Pass::choosePrimalLeaving() {
                 s.computeDuals();
                 initDseWeights();
             } else {
-                guard_priced[static_cast<std::size_t>(entering_p)] = basis_epoch;
+                Int& mark = guard_priced[static_cast<std::size_t>(entering_p)];
+                if (mark < 0) {
+                    guard_marked.push_back(entering_p);
+                }
+                mark = basis_epoch;
                 guard_fired_since_duals = true;
             }
             rebuildInfeasibleSet();

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -1472,6 +1473,26 @@ private:
     // One run from the current basis to a verdict; Pass holds its state
     // (src/lp/dual_simplex_pass.h).
     struct Pass;
+    // A pass's work vectors, kept from one pass to the next so that a short
+    // solve neither allocates nor clears them in full (#1171). They are the
+    // solver's own: a copy of it starts without any.
+    struct PassBuffers;
+    class KeptPassBuffers {
+    public:
+        KeptPassBuffers() = default;
+        KeptPassBuffers(const KeptPassBuffers& /*other*/) noexcept {}
+        KeptPassBuffers(KeptPassBuffers&&) noexcept = default;
+        KeptPassBuffers& operator=(const KeptPassBuffers& /*other*/) noexcept {
+            buffers.reset();
+            return *this;
+        }
+        KeptPassBuffers& operator=(KeptPassBuffers&&) noexcept = default;
+        ~KeptPassBuffers() = default;
+
+        // Shared by nobody: a unique_ptr would need the complete type here.
+        std::shared_ptr<PassBuffers> buffers;
+    };
+    KeptPassBuffers pass_buffers_;
     LpResult solveFromCurrentBasis(const Deadline& deadline);
     // Verify warm verdicts before accepting them. On a scaled model a refuted
     // Optimal gets the unscaled clean-up from its basis before the cold retry.
@@ -1544,6 +1565,8 @@ private:
     SparseMatrix augmented_{0, 0};  // [A | -I]
     // augmented_ is that of matrix_ as it is now (setMatrix()).
     bool augmented_current_ = false;
+    // Bumped by every change of matrix_ but rows appended to it.
+    std::uint64_t matrix_serial_ = 0;
 
     // Scaling factors.
     std::vector<Real> row_scale_;  // size num_rows

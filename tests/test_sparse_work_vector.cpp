@@ -65,6 +65,26 @@ TEST_CASE("SparseWorkVector clearDense resets dense state", "[core]") {
     CHECK(vec.touched().empty());
 }
 
+TEST_CASE("SparseWorkVector setup leaves no entry of the last use", "[core]") {
+    // Few and many touched entries, then the same, a larger and a smaller size.
+    for (const Index touched : {2, 9}) {
+        for (const Index size : {10, 25, 4}) {
+            CAPTURE(touched, size);
+            SparseWorkVector vec(10);
+            for (Index i = 0; i < touched; ++i) {
+                vec.set(9 - i, 1.0 + i);
+            }
+            vec.setup(size);
+            CHECK(vec.size() == size);
+            CHECK(vec.touched().empty());
+            CHECK(std::ranges::count(vec.dense(), 0.0) == size);
+            vec.add(size - 1, 2.0);
+            REQUIRE(vec.touched().size() == 1);
+            CHECK(vec.touched()[0] == size - 1);
+        }
+    }
+}
+
 TEST_CASE("SparseWorkVector keeps an entry that cancels to zero", "[core]") {
     SparseWorkVector vec(4);
 

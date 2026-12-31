@@ -2,7 +2,8 @@
 
 #include "slack_cuts.h"
 
-#include <unordered_map>
+#include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace mipx {
@@ -35,26 +36,48 @@ void TreeRows::store(const DualSimplexSolver& lp, BnbNode& node) const {
     node.basis_rows = first_row_;
 }
 
+TreeRows::Needed* TreeRows::findNeeded(const Cut* cut) {
+    const auto it = std::ranges::lower_bound(needed_, cut, std::less<>{}, &Needed::cut);
+    return it != needed_.end() && it->cut == cut ? &*it : nullptr;
+}
+
 TreeRows::Installed TreeRows::install(DualSimplexSolver& lp, const BnbNode& node,
                                       SlackCutPool& pool, LpProblem* certificate) {
     Installed result;
-    std::unordered_map<const Cut*, BasisStatus> needed;
+    needed_.clear();
     for (const auto& [cut, status] : node.tree_rows) {
-        needed.emplace(cut.get(), status);
+        needed_.push_back({cut.get(), needed_.size(), status, false});
     }
+    // Of a cut listed twice the first status counts.
+    std::ranges::sort(needed_, [](const Needed& a, const Needed& b) {
+        return a.cut != b.cut ? std::less<>{}(a.cut, b.cut) : a.place < b.place;
+    });
+    const auto repeated = std::ranges::unique(needed_, std::equal_to<>{}, &Needed::cut);
+    needed_.erase(repeated.begin(), repeated.end());
 
     std::vector<Index> old;
-    std::vector<Row> kept;
+    std::size_t num_kept = 0;
+    std::size_t num_needed_rows = 0;
+    basis_.assign(node.basis.begin(), node.basis.end());
     for (Index k = 0; k < size(); ++k) {
         auto& row = rows_[k];
-        if (row.age >= kAgeLimit && !needed.contains(row.cut.get())) {
+        Needed* const needed = findNeeded(row.cut.get());
+        if (row.age >= kAgeLimit && needed == nullptr) {
             old.push_back(first_row_ + k);
             pool.takeBack(std::move(row.cut));
-        } else {
-            kept.push_back(std::move(row));
+            continue;
         }
+        basis_.push_back(needed != nullptr ? needed->status : BasisStatus::Basic);
+        if (needed != nullptr && !needed->is_row) {
+            needed->is_row = true;
+            ++num_needed_rows;
+        }
+        if (num_kept != static_cast<std::size_t>(k)) {
+            rows_[num_kept] = std::move(row);
+        }
+        ++num_kept;
     }
-    rows_ = std::move(kept);
+    rows_.resize(num_kept);
     if (!old.empty()) {
         // The node's basis replaces this one, so save removeRows() its update.
         lp.clearBasis();
@@ -65,20 +88,18 @@ TreeRows::Installed TreeRows::install(DualSimplexSolver& lp, const BnbNode& node
         result.removed = static_cast<Int>(old.size());
     }
 
-    std::unordered_map<const Cut*, BasisStatus> missing = needed;
-    for (const auto& row : rows_) {
-        missing.erase(row.cut.get());
-    }
-    if (!missing.empty()) {
+    if (num_needed_rows < needed_.size()) {
         std::vector<Index> starts;
         std::vector<Index> indices;
         std::vector<Real> values;
         std::vector<Real> lower;
         std::vector<Real> upper;
         for (const auto& [cut, status] : node.tree_rows) {
-            if (!missing.contains(cut.get())) {
+            const Needed& needed = *findNeeded(cut.get());
+            if (needed.is_row) {
                 continue;
             }
+            basis_.push_back(needed.status);
             starts.push_back(static_cast<Index>(indices.size()));
             indices.insert(indices.end(), cut->indices.begin(), cut->indices.end());
             values.insert(values.end(), cut->values.begin(), cut->values.end());
@@ -91,13 +112,7 @@ TreeRows::Installed TreeRows::install(DualSimplexSolver& lp, const BnbNode& node
         append(result.added);
     }
 
-    auto basis = node.basis;
-    basis.reserve(basis.size() + rows_.size());
-    for (const auto& row : rows_) {
-        const auto found = needed.find(row.cut.get());
-        basis.push_back(found != needed.end() ? found->second : BasisStatus::Basic);
-    }
-    lp.setBasis(basis);
+    lp.setBasis(basis_);
     return result;
 }
 

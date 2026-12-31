@@ -169,6 +169,35 @@ TEST_CASE("Tree rows: an unused row leaves the LP, and a node that needs it gets
     CHECK(again.iterations == 0);
 }
 
+TEST_CASE("Tree rows: of a cut listed twice the first status counts", "[treerows]") {
+    std::mt19937 rng(1171);
+    const LpProblem model = rootModel(rng);
+    DualSimplexSolver lp;
+    lp.setVerbose(false);
+    lp.load(model);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    TreeRows rows(lp.numRows());
+    SlackCutPool pool;
+    BnbNode node;
+    rows.store(lp, node);
+    const std::vector<SharedCut> cuts{randomRow(rng), randomRow(rng), randomRow(rng)};
+    node.tree_rows = {{cuts[2], BasisStatus::Basic},
+                      {cuts[0], BasisStatus::Basic},
+                      {cuts[2], BasisStatus::AtUpper},
+                      {cuts[1], BasisStatus::Basic}};
+
+    // Missing, it comes in as often as it is listed, in the node's order.
+    const auto first = rows.install(lp, node, pool, nullptr);
+    CHECK(first.added == std::vector<SharedCut>{cuts[2], cuts[0], cuts[2], cuts[1]});
+    CHECK(rows.size() == 4);
+    CHECK(std::ranges::count(lp.getBasis(), BasisStatus::Basic) == lp.numRows());
+
+    // There already, nothing comes in.
+    CHECK(rows.install(lp, node, pool, nullptr).added.empty());
+    CHECK(rows.size() == 4);
+    CHECK(std::ranges::count(lp.getBasis(), BasisStatus::Basic) == lp.numRows());
+}
+
 TEST_CASE("Tree rows: every stored basis starts the LP, whatever rows left since", "[treerows]") {
     std::mt19937 rng(952);
     Int removed = 0;

@@ -770,6 +770,7 @@ std::optional<SparseMatrix> DualSimplexSolver::makeBasisMatrix(const SparseMatri
 
 void DualSimplexSolver::setMatrix(SparseMatrix matrix) {
     matrix_ = std::move(matrix);
+    ++matrix_serial_;
     augmented_current_ = false;
 }
 
@@ -802,6 +803,7 @@ void DualSimplexSolver::appendMatrixRows(std::span<const Index> starts,
 
 void DualSimplexSolver::removeMatrixRows(std::span<const Index> row_map) {
     matrix_.removeRows(row_map);
+    ++matrix_serial_;
     if (augmented_current_) {
         augmented_.removeRows(row_map, matrix_.numCols());
     }

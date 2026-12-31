@@ -6746,3 +6746,79 @@ TEST_CASE("DualSimplex: solves share the basis matrix until the model's matrix c
     solver.load(other);
     check(other);
 }
+
+TEST_CASE("DualSimplex: vectors kept from solve to solve leave every result as it was",
+          "[dual_simplex]") {
+    // A copy of a solver takes none of its kept vectors, so it solves as the
+    // solver would if every solve began with new ones.
+    auto options = GENERATE(DualSimplexOptions{}, DualSimplexOptions::mip());
+    options.pricing = GENERATE(PricingStrategy::Auto, PricingStrategy::Devex);
+    CAPTURE(static_cast<int>(options.pricing));
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+
+    std::mt19937 rng(1171);
+    std::uniform_int_distribution<Index> column(0, lp.num_cols - 1);
+    Int pivots = 0;
+    Int infeasible = 0;
+    Int limited = 0;
+    for (Int step = 0; step < 120; ++step) {
+        CAPTURE(step);
+        const Index j = column(rng);
+        switch (step % 6) {
+            case 0:
+                solver.setColBounds(j, 1.0, 1.0);
+                break;
+            case 3:  // more than the rows have room for
+                for (Index k = 0; k < lp.num_cols; k += 2) {
+                    solver.setColBounds(k, 1.0, 1.0);
+                }
+                break;
+            case 1:
+                solver.setColBounds(j, 0.0, 0.0);
+                break;
+            case 2: {
+                // Appended rows add to the kept column norms.
+                const std::vector<Index> starts = {0};
+                const std::vector<Index> indices = {std::min(j, lp.num_cols - 2),
+                                                    std::min(j, lp.num_cols - 2) + 1};
+                const std::vector<Real> values = {1.0, 3.0};
+                solver.addRows(starts, indices, values, std::vector<Real>{-kInf},
+                               std::vector<Real>{1.0});
+                break;
+            }
+            case 4:
+                if (solver.numRows() > lp.num_rows + 3) {
+                    solver.removeRows(std::vector<Index>{lp.num_rows + 1});
+                }
+                break;
+            default:
+                for (Index k = 0; k < lp.num_cols; ++k) {
+                    solver.setColBounds(k, lp.col_lower[k], lp.col_upper[k]);
+                }
+                break;
+        }
+        // Some solves stop on the way, with their vectors in use.
+        solver.setIterationLimit(step % 5 == 4 ? 2 : 100000);
+        DualSimplexSolver fresh = solver;
+        const auto want = fresh.solve();
+        const auto got = solver.solve();
+        REQUIRE(got.status == want.status);
+        REQUIRE(got.iterations == want.iterations);
+        CHECK(got.work_units == want.work_units);
+        CHECK(got.objective == want.objective);
+        CHECK(solver.getPrimalValues() == fresh.getPrimalValues());
+        CHECK(solver.getDualValues() == fresh.getDualValues());
+        CHECK(solver.getBasis() == fresh.getBasis());
+        pivots += got.iterations;
+        infeasible += got.status == Status::Infeasible ? 1 : 0;
+        limited += got.status == Status::IterLimit ? 1 : 0;
+    }
+    CHECK(pivots > 100);
+    CHECK(infeasible > 0);
+    CHECK(limited > 0);
+}
