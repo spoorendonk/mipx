@@ -4322,7 +4322,7 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
             explained_continuous += reason.endpoint.col == y;
             CHECK(reason.scope.cutoff == cutoff);
             std::vector<BoundEndpoint> premises;
-            for (const auto id : reason.supports.ids()) {
+            for (const auto id : reason.supports) {
                 premises.push_back(trail.reason(id).endpoint);
             }
             // Just past the bound, no point may be left.
@@ -4371,8 +4371,8 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
                 const Real given = next->endpoint.value;
                 const bool implied = is_upper ? given <= value : given >= value;
                 early_dp.setExplainedBound({col, is_upper, implied ? value : given},
-                                           BoundReasonSource::ReducedCost,
-                                           std::move(next->supports), next->scope);
+                                           BoundReasonSource::ReducedCost, next->supports,
+                                           next->scope);
                 ++next;
             }
             early_dp.setBound(col, is_upper ? -kInf : value, is_upper ? value : kInf);
@@ -4397,7 +4397,7 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
                 renamed[id] = renamed[entry.previous];
                 continue;
             }
-            renamed[id] = matching.size();
+            renamed[id] = static_cast<BoundReasonId>(matching.size());
             matching.push_back(id);
             late_derived += id >= trail.size() && entry.source != BoundReasonSource::Opaque &&
                             entry.source != BoundReasonSource::ReducedCost;
@@ -4433,8 +4433,8 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
         REQUIRE(early.contradiction().has_value() == late.contradiction().has_value());
         if (early.contradiction()) {
             ++late_contradictions;
-            const auto& a = *early.contradiction();
-            const auto& b = *late.contradiction();
+            const auto a = *early.contradiction();
+            const auto b = *late.contradiction();
             CHECK(a.source == b.source);
             CHECK(a.source_index == b.source_index);
             CHECK((a.scope.node_local ? b.scope.node_local : same_scope(a.scope, b.scope)));
@@ -4446,8 +4446,8 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
             if (is_upper ? value < dp.getLower(col) : value > dp.getUpper(col)) {
                 continue;
             }
-            dp.setExplainedBound(reason.endpoint, BoundReasonSource::ReducedCost,
-                                 std::move(reason.supports), reason.scope);
+            dp.setExplainedBound(reason.endpoint, BoundReasonSource::ReducedCost, reason.supports,
+                                 reason.scope);
         }
         // To a fixpoint these few rows would leave the LP no ray to find.
         if (t % 3 > 0 && !dp.propagate(t % 3)) {

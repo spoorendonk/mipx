@@ -364,7 +364,8 @@ void DomainPropagator::setCutoffBound(Index col, Real lower, Real upper, Real cu
 }
 
 void DomainPropagator::setExplainedBound(BoundEndpoint endpoint, BoundReasonSource source,
-                                         BoundReasonSupports supports, BoundReasonScope scope) {
+                                         std::span<const BoundReasonId> supports,
+                                         BoundReasonScope scope) {
     const auto [col, is_upper, value] = endpoint;
     setBound(col, is_upper ? -kInf : value, is_upper ? value : kInf, {}, source, scope, 0,
              supports);
@@ -394,12 +395,12 @@ void DomainPropagator::settleDeferredBounds(
 void DomainPropagator::recordInputBound(BoundEndpoint endpoint,
                                         std::span<const BranchDecision> path,
                                         BoundReasonSource source, BoundReasonScope scope, Int level,
-                                        const BoundReasonSupports& supports) {
+                                        std::span<const BoundReasonId> supports) {
     if (!reasons_) {
         return;
     }
     if (source != BoundReasonSource::Opaque) {
-        reasons_->record(endpoint, source, supports, -1, scope, level);
+        reasons_->record(endpoint, source, reasons_->store(supports), -1, scope, level);
         return;
     }
     const auto previous = reasons_->current(endpoint.col, endpoint.is_upper);
@@ -427,7 +428,7 @@ void DomainPropagator::recordInputBound(BoundEndpoint endpoint,
 void DomainPropagator::setBound(Index col, Real lower, Real upper,
                                 std::span<const BranchDecision> path, BoundReasonSource source,
                                 BoundReasonScope scope, Int level,
-                                const BoundReasonSupports& supports) {
+                                std::span<const BoundReasonId> supports) {
     Real old_lower = lower_[col];
     Real old_upper = upper_[col];
     bool changed = false;
@@ -746,7 +747,8 @@ bool DomainPropagator::propagateObjective(bool follow_implications) {
     ObjectivePropagator::BoundUpdate crossing;
     const auto objective_row = objective_->row();
     entries_visited_ += objective_row.size();
-    const auto min_reasons = activityReasons(objective_row, true);
+    const auto min_reasons =
+        reasons_ ? activityReasons(objective_row, true) : BoundReasonSupportRun{};
     const BoundReasonScope scope{.cutoff = objective_cutoff_};
     const auto record = [&](const ObjectivePropagator::BoundUpdate& upd, bool is_upper, Real value,
                             bool applied) -> BoundReasonId {
@@ -758,9 +760,10 @@ bool DomainPropagator::propagateObjective(bool follow_implications) {
         }
         const auto term = std::ranges::lower_bound(objective_row.indices, upd.col) -
                           objective_row.indices.begin();
-        return reasons_->record({upd.col, is_upper, value}, BoundReasonSource::Objective,
-                                {min_reasons, static_cast<std::size_t>(term)}, -1, scope, 0,
-                                applied);
+        auto supports = min_reasons;
+        supports.excluded = static_cast<std::size_t>(term);
+        return reasons_->record({upd.col, is_upper, value}, BoundReasonSource::Objective, supports,
+                                -1, scope, 0, applied);
     };
     const bool feasible = objective_->propagate(objective_cutoff_, lower_, upper_, updates,
                                                 reasons_ ? &crossing : nullptr);
@@ -779,7 +782,7 @@ bool DomainPropagator::propagateObjective(bool follow_implications) {
             const auto upper = crossing.new_upper == upper_[j]
                                    ? reasons_->current(j, true)
                                    : record(crossing, true, crossing.new_upper, false);
-            reasons_->fail(BoundReasonSource::Crossing, {lower, upper}, j, scope);
+            reasons_->fail(BoundReasonSource::Crossing, reasons_->store({lower, upper}), j, scope);
         }
         return false;
     }
@@ -890,21 +893,21 @@ bool DomainPropagator::propagateCliques(InferencePass* pass, bool reserve_implic
     };
     const auto supportsFor = [&](Index clique, Index one, Index exclude) {
         const auto& literals = clique_table_->clique(clique).literals;
-        std::vector<BoundReasonId> supports;
+        const auto begin = reasons_->beginSupports();
         if (one >= 0) {
-            supports.push_back(literalReason(literals[one], true));
+            reasons_->addSupport(literalReason(literals[one], true));
         } else {
             for (Index k = 0; k < static_cast<Index>(literals.size()); ++k) {
                 const auto& literal = literals[k];
                 if (k != exclude && literal.var >= 0 && literal.var < num_cols_) {
-                    supports.push_back(literalReason(literal, false));
+                    reasons_->addSupport(literalReason(literal, false));
                 }
             }
         }
-        return supports;
+        return reasons_->endSupports(begin);
     };
     const auto record = [&](const CliqueTable::BoundUpdate& upd,
-                            const BoundReasonSupports& supports, bool is_upper, Real value,
+                            const BoundReasonSupportRun& supports, bool is_upper, Real value,
                             bool applied) {
         return reasons_->record({upd.col, is_upper, value}, BoundReasonSource::Clique, supports,
                                 upd.clique, clique_scope_,
@@ -915,28 +918,28 @@ bool DomainPropagator::propagateCliques(InferencePass* pass, bool reserve_implic
             return false;
         }
         if (failure.crossing.col < 0) {
-            auto supports = supportsFor(failure.clique, failure.fixed_one, -1);
+            const auto begin = supportsFor(failure.clique, failure.fixed_one, -1).begin;
             if (failure.other_one >= 0) {
-                supports.push_back(literalReason(
+                reasons_->addSupport(literalReason(
                     clique_table_->clique(failure.clique).literals[failure.other_one], true));
             }
-            reasons_->fail(BoundReasonSource::Clique, std::move(supports), failure.clique,
+            reasons_->fail(BoundReasonSource::Clique, reasons_->endSupports(begin), failure.clique,
                            clique_scope_);
             return false;
         }
         const auto& upd = failure.crossing;
         const Index j = upd.col;
-        const BoundReasonSupports supports = supportsFor(upd.clique, upd.fixed_one, upd.target);
+        const auto supports = supportsFor(upd.clique, upd.fixed_one, upd.target);
         const auto lower = upd.new_lower == lower_[j]
                                ? reasons_->current(j, false)
                                : record(upd, supports, false, upd.new_lower, false);
         const auto upper = upd.new_upper == upper_[j]
                                ? reasons_->current(j, true)
                                : record(upd, supports, true, upd.new_upper, false);
-        reasons_->fail(BoundReasonSource::Crossing, {lower, upper}, j);
+        reasons_->fail(BoundReasonSource::Crossing, reasons_->store({lower, upper}), j);
         return false;
     }
-    std::vector<BoundReasonSupports> batch_supports;
+    std::vector<BoundReasonSupportRun> batch_supports;
     if (reasons_) {
         batch_supports.reserve(updates.size());
         for (const auto& upd : updates) {
@@ -1081,32 +1084,30 @@ bool DomainPropagator::checkCrossing(Index col) {
         return true;
     }
     if (reasons_) {
-        reasons_->fail(BoundReasonSource::Crossing,
-                       {reasons_->current(col, false), reasons_->current(col, true)}, col);
+        reasons_->fail(
+            BoundReasonSource::Crossing,
+            reasons_->store({reasons_->current(col, false), reasons_->current(col, true)}), col);
     }
     return false;
 }
 
 BoundReasonId DomainPropagator::recordRounding(Index col, bool is_upper, Real value, bool applied) {
-    return reasons_ ? reasons_->record({col, is_upper, value}, BoundReasonSource::IntegerRounding,
-                                       {reasons_->current(col, is_upper)}, -1, {}, 0, applied)
-                    : kNoBoundReason;
+    if (!reasons_) {
+        return kNoBoundReason;
+    }
+    return reasons_->record({col, is_upper, value}, BoundReasonSource::IntegerRounding,
+                            reasons_->store({reasons_->current(col, is_upper)}), -1, {}, 0,
+                            applied);
 }
 
-BoundReasonSupports::Snapshot DomainPropagator::activityReasons(SparseVectorView row,
-                                                                bool minimum) const {
-    if (!reasons_) {
-        return {};
-    }
-    auto result = std::make_shared<std::vector<BoundReasonId>>();
-    result->reserve(row.indices.size());
+BoundReasonSupportRun DomainPropagator::activityReasons(SparseVectorView row, bool minimum) {
+    const auto begin = reasons_->beginSupports();
     for (Index k = 0; k < row.size(); ++k) {
-        const auto id = row.values[k] == 0
-                            ? kNoBoundReason
-                            : reasons_->current(row.indices[k], (row.values[k] < 0) == minimum);
-        result->push_back(id);
+        reasons_->addSupport(
+            row.values[k] == 0 ? kNoBoundReason
+                               : reasons_->current(row.indices[k], (row.values[k] < 0) == minimum));
     }
-    return result;
+    return reasons_->endSupports(begin);
 }
 
 bool DomainPropagator::propagateRow(Index row, InferencePass* pass, PropagationWork* work,
@@ -1491,8 +1492,8 @@ bool DomainPropagator::propagateImplication(Index from, const BinaryImplication&
             ++work->tightenings;
         }
         if (reasons_) {
-            reasons_->record({col, is_upper, value}, BoundReasonSource::Implication, {support},
-                             from, implication_scope_,
+            reasons_->record({col, is_upper, value}, BoundReasonSource::Implication,
+                             reasons_->store({support}), from, implication_scope_,
                              implication_scope_.node_local ? reason_level_ : 0);
         }
     }

@@ -1087,7 +1087,7 @@ TEST_CASE("Bound reasons: cutoff and local proof scopes compose", "[domain][reas
     dp.setBranchBound(1, false, 2, 2);
     CHECK_FALSE(dp.propagate());
     REQUIRE(dp.boundReasons()->contradiction());
-    const auto& conflict = *dp.boundReasons()->contradiction();
+    const auto conflict = *dp.boundReasons()->contradiction();
     CHECK(conflict.source == BoundReasonSource::Objective);
     CHECK(conflict.scope.cutoff == 1.5);
     CHECK_FALSE(conflict.scope.node_local);
@@ -1206,7 +1206,7 @@ TEST_CASE("Bound reasons: unclassified bounds stay opaque", "[domain][reasons]")
     dp.setBranchBound(0, true, 2, 2);
     const auto& trail = *dp.boundReasons();
     REQUIRE(trail.contradiction());
-    const auto& conflict = *trail.contradiction();
+    const auto conflict = *trail.contradiction();
     CHECK(conflict.scope.node_local);
     const auto lower = trail.current(0, false);
     CHECK(std::ranges::equal(conflict.supports.ids(), std::vector{lower, trail.current(0, true)}));
@@ -1217,6 +1217,35 @@ TEST_CASE("Bound reasons: unclassified bounds stay opaque", "[domain][reasons]")
 
     dp.load(prob);
     CHECK(dp.boundReasons() == nullptr);
+}
+
+TEST_CASE("Bound reasons: late reasons outlive a checkpoint set after their bounds",
+          "[domain][reasons]") {
+    const auto prob =
+        makeProblem(4, 0, {}, {}, {}, {0, 0, 0, 0}, {5, 5, 5, 5}, std::vector(4, VarType::Integer));
+    DomainPropagator dp;
+    dp.load(prob, true);
+    dp.setBranchBound(0, true, 1, 3);
+    const auto& trail = *dp.boundReasons();
+    const auto branch = trail.current(0, true);
+    const std::array late{dp.setDeferredBound({1, true, 2}, BoundReasonSource::ReducedCost, {})};
+    REQUIRE(late[0] != kNoBoundReason);
+
+    dp.pushCheckpoint();
+    dp.setBranchBound(2, true, 1, 4);
+    const std::array reasons{
+        std::optional(DeferredBoundReason{.value = 2, .supports = {branch}, .scope = {}})};
+    dp.settleDeferredBounds(late, reasons);
+    dp.popCheckpoint();
+    CHECK(trail.current(1, true) == late[0]);
+    CHECK_FALSE(trail.hasDeferred());
+
+    // What is recorded next must not take the place of those supports.
+    dp.setExplainedBound({3, true, 1}, BoundReasonSource::Implication, std::array{late[0]}, {});
+    const auto reason = trail.reason(late[0]);
+    CHECK(std::ranges::equal(reason.supports.ids(), std::vector{branch}));
+    CHECK(reason.level == 3);
+    CHECK_FALSE(reason.scope.node_local);
 }
 
 TEST_CASE("Bound reasons: importing the path preserves row visit order", "[domain][reasons]") {
@@ -1269,7 +1298,7 @@ TEST_CASE("Bound reasons: rejected objective crossing leaves the domain intact",
     dp.pushCheckpoint();
     CHECK_FALSE(dp.propagate());
     REQUIRE(trail.contradiction());
-    const auto& crossing = *trail.contradiction();
+    const auto crossing = *trail.contradiction();
     CHECK(crossing.source == BoundReasonSource::Crossing);
     CHECK(crossing.scope.cutoff == 0.75);
     auto supports = crossing.supports.ids();

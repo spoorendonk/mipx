@@ -837,7 +837,7 @@ std::optional<LearnedBoundConflict> checkCombinedLpConflict(
     if (!uses_propagation) {
         return std::nullopt;
     }
-    return analyzeBoundConflict(trail, BoundReasonSupports(std::move(supports)), scope);
+    return analyzeBoundConflict(trail, BoundReasonSupports(supports), scope);
 }
 
 }  // namespace mipx

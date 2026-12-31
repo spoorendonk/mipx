@@ -4675,7 +4675,7 @@ TEST_CASE("MIP conflict proofs explain reduced-cost fixings by the bounds they n
     CHECK(reasons[0].scope.cutoff == 6.0);
     CHECK_FALSE(reasons[0].scope.node_local);
     std::vector<Index> needed;
-    for (const auto id : reasons[0].supports.ids()) {
+    for (const auto id : reasons[0].supports) {
         CHECK(trail.reason(id).source == BoundReasonSource::Branch);
         needed.push_back(trail.reason(id).endpoint.col);
     }
@@ -4715,14 +4715,14 @@ TEST_CASE("MIP conflict proofs explain reduced-cost fixings by the bounds they n
         CHECK(set >= 1.0);
         CHECK(set <= (integral ? 1.0 : 1.0 + DeferredFixings::kContinuousSlack));
         REQUIRE(late_dp.propagate());
-        const BoundReasonSupports bounds{late_trail.current(p, true)};
+        const std::array bounds{late_trail.current(p, true)};
         CHECK(late_trail.hasDeferred());
-        CHECK_FALSE(analyzeBoundConflict(late_trail, bounds, {}));
+        CHECK_FALSE(analyzeBoundConflict(late_trail, BoundReasonSupports(bounds), {}));
         const auto counts = late.explain();
         CHECK(counts.explained == 1);
         CHECK(counts.unexplained == 0);
         CHECK_FALSE(late_trail.hasDeferred());
-        CHECK(std::ranges::equal(late_trail.reason(id).supports.ids(), reasons[0].supports.ids()));
+        CHECK(std::ranges::equal(late_trail.reason(id).supports.ids(), reasons[0].supports));
         CHECK(late_trail.reason(id).scope.cutoff == 6.0);
         // p <= 1 now has the level of the fixing's latest premise.
         const auto& implied = late_trail.reason(late_trail.current(p, true));
@@ -4788,8 +4788,8 @@ TEST_CASE("MIP conflict proofs explain reduced-cost fixings by the bounds they n
 
     // Row propagation takes p <= 1 from the fixing. The ray of p >= 3 then needs
     // p's bound, which leads back through the fixing to the branching bounds.
-    dp.setExplainedBound(reasons[0].endpoint, BoundReasonSource::ReducedCost,
-                         std::move(reasons[0].supports), reasons[0].scope);
+    dp.setExplainedBound(reasons[0].endpoint, BoundReasonSource::ReducedCost, reasons[0].supports,
+                         reasons[0].scope);
     REQUIRE(dp.propagate());
     REQUIRE(dp.getUpper(p) == 1.0);
     auto proof_rows = model;

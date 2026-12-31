@@ -486,13 +486,14 @@ std::optional<LearnedBoundConflict> analyzeBoundConflict(const BoundReasonTrail&
 
 void explainClauseBounds(const ClauseBoundTrail& clauses, DomainPropagator& dp) {
     const auto& trail = *dp.boundReasons();
+    std::vector<BoundReasonId> supports;
     for (const auto& entry : clauses.entries()) {
-        std::vector<BoundReasonId> supports;
+        supports.clear();
         for (const auto& premise : clauses.premises(entry)) {
             supports.push_back(trail.explaining(premise.variable, premise.is_upper, premise.bound));
         }
         if (!std::ranges::contains(supports, kNoBoundReason)) {
-            dp.setExplainedBound(entry.endpoint, entry.source, std::move(supports), entry.scope);
+            dp.setExplainedBound(entry.endpoint, entry.source, supports, entry.scope);
         }
     }
 }

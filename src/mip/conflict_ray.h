@@ -101,7 +101,7 @@ private:
 
 struct ReducedCostReason {
     BoundEndpoint endpoint;
-    BoundReasonSupports supports;
+    std::vector<BoundReasonId> supports;
     BoundReasonScope scope;
 };
 

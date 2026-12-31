@@ -125,7 +125,7 @@ public:
     void explainLoadedBounds(std::span<const Real> lower, std::span<const Real> upper, Real cutoff);
     /// Set a bound that follows from the given recorded bounds within scope.
     void setExplainedBound(BoundEndpoint endpoint, BoundReasonSource source,
-                           BoundReasonSupports supports, BoundReasonScope scope);
+                           std::span<const BoundReasonId> supports, BoundReasonScope scope);
     /// Set a bound that is known to hold within scope, but whose reason is only
     /// worked out if a conflict asks for it. Returns its id, or kNoBoundReason
     /// if it does not tighten the domain. The propagator must record reasons,
@@ -250,10 +250,10 @@ public:
 private:
     void setBound(Index col, Real lower, Real upper, std::span<const BranchDecision> path,
                   BoundReasonSource source, BoundReasonScope scope, Int level,
-                  const BoundReasonSupports& supports = {});
+                  std::span<const BoundReasonId> supports = {});
     void recordInputBound(BoundEndpoint endpoint, std::span<const BranchDecision> path,
                           BoundReasonSource source, BoundReasonScope scope, Int level,
-                          const BoundReasonSupports& supports);
+                          std::span<const BoundReasonId> supports);
     [[nodiscard]] bool checkCrossing(Index col);
     /// Whether the column's bounds round to whole numbers, and how far a whole
     /// number may lie outside a bound and still be kept.
@@ -281,8 +281,9 @@ private:
     /// Round the column's bounds as they are now; true if that moved one.
     bool roundBounds(Index col);
     BoundReasonId recordRounding(Index col, bool is_upper, Real value, bool applied = true);
-    [[nodiscard]] BoundReasonSupports::Snapshot activityReasons(SparseVectorView row,
-                                                                bool minimum) const;
+    /// Add the endpoints that the row's least (or greatest) activity rests on to
+    /// the trail's supports, one a term. Only while recording reasons.
+    BoundReasonSupportRun activityReasons(SparseVectorView row, bool minimum);
 
     struct InferencePass {
         Int& shared_visits_left;
