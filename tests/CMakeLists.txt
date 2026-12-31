@@ -88,6 +88,7 @@ add_executable(mipx-tests
     test_validity.cpp
     test_lp_validity.cpp
     test_cli.cpp
+    test_cli_options.cpp
     test_presolve_bench.cpp
     test_paths.cpp
 )
@@ -163,6 +164,8 @@ if(TARGET mipx-solve)
         MIPX_SOLVE_BINARY="$<TARGET_FILE:mipx-solve>"
     )
     add_dependencies(mipx-tests mipx-solve)
+    # The table of its options, which test_cli_options.cpp goes over in process.
+    target_link_libraries(mipx-tests PRIVATE mipx-cli-options)
 endif()
 
 # The presolve-only bench tool's tests (test_presolve_bench.cpp) spawn it too.

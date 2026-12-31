@@ -17,15 +17,20 @@ python3 docs/update_results.py
 
 ## CLI options
 
-A `mipx-solve` option is documented in `--help` and nowhere else. It has three
-parts:
+A `mipx-solve` option is one entry in one file: a member of its group in
+`src/cli/options/`, with its names, help text, reader, default and setter
+(`src/cli/option.h` says how). The parser, `--help` and the solves go over that
+table, and `tests/test_cli_options.cpp` tests each entry, so nothing else needs
+a line. Only an option without a setter, which `main.cpp` or a solve reads, is
+also named in that test's `kWithoutSetter`. In the entry:
 
-- its variable in `src/cli/options.h`;
-- its entry in the table in `src/cli/help.cpp` (one or two lines, the default
-  read from the code, no issue numbers or measurements);
-- its branch in the parser in `src/cli/main.cpp`.
+- the help text is one or two lines, with no issue numbers or measurements: an
+  option is documented in `--help` and nowhere else;
+- the default is read from the library (a getter or a field) wherever it has
+  one, not written a second time;
+- what no setter can say, such as a rule over two options, goes in
+  `src/cli/main.cpp`, `solve_mip.cpp` or `solve_lp.cpp`.
 
-The parser refuses an option the table lacks, a test one the parser lacks.
 `docs/options.md` is a copy that `docs/update_options.py` writes; pytest fails
 when it is stale.
 

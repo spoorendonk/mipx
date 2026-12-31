@@ -1,0 +1,99 @@
+#pragma once
+
+#include "../option.h"
+#include "root.h"
+
+#include <cmath>
+#include <string_view>
+
+namespace mipx::cli {
+
+struct ConflictOptions : OptionGroup {
+    ConflictOptions() : OptionGroup("Conflicts and restarts in the tree (MIP)") {}
+
+    Option<bool> conflicts_enabled{*this,
+                                   {"--[no-]conflicts", "Learn conflicts from infeasible nodes"},
+                                   true,
+                                   &MipSolver::setConflictsEnabled};
+    Option<bool> conflict_watches{
+        *this,
+        {"--[no-]conflict-watches", "Index conflicts by watched bounds. Serial tree"},
+        false,
+        &MipSolver::setConflictWatchesEnabled};
+    Option<bool> bound_conflict_learning{
+        *this,
+        {"--[no-]bound-conflict-learning",
+         "Learn 1-UIP conflicts of bound changes. More than one thread needs "
+         "--parallel-conflicts"},
+        &MipSolver::getBoundConflictLearningEnabled,
+        &MipSolver::setBoundConflictLearningEnabled};
+    Option<bool> conflict_ray_shortening{
+        *this,
+        {"--[no-]conflict-ray-shortening", "Shorten conflicts with the LP's infeasibility proof"},
+        false,
+        &MipSolver::setConflictRayShorteningEnabled};
+    Option<bool> conflict_lp_proofs{
+        *this,
+        {"--[no-]conflict-lp-proofs",
+         "Learn from LP proofs of infeasibility and cutoff. Serial tree"},
+        false,
+        &MipSolver::setConflictLpProofsEnabled};
+    /// Negative is no cap.
+    Option<Real> conflict_lp_proof_budget{
+        *this,
+        {"--conflict-lp-proof-budget",
+         "Cap the work of those LP proofs at share S of the nodes' work, per kind; none for no "
+         "cap"},
+        Reader<Real>{
+            "S",
+            [](const std::string& name, Words words) -> std::expected<Real, Refusal> {
+                if (std::string_view(words[0]) == "none") {
+                    return -1.0;
+                }
+                return number(
+                           "S", [](Real value) { return std::isfinite(value) && value >= 0.0; },
+                           "Invalid {name} value: {value} (expected a non-negative number or "
+                           "none)")
+                    .read(name, words);
+            }},
+        &MipSolver::getConflictLpProofBudget,
+        [](MipSolver& solver, Real share) { solver.setConflictLpProofBudget(share); }};
+    Option<bool> reconvergence_cuts{
+        *this,
+        {"--[no-]reconvergence-cuts", "Add reconvergence cuts of binary conflicts. Serial tree"},
+        false,
+        &MipSolver::setReconvergenceCutsEnabled};
+    Option<Int> conflict_restart_threshold{
+        *this,
+        {"--conflict-restart-threshold",
+         "Restart the serial tree at this much conflict activity. 0 is off"},
+        nonnegative("N"),
+        0,
+        &MipSolver::setConflictRestartThreshold};
+    Option<bool> geometric_restarts{
+        *this,
+        {"--[no-]geometric-restarts", "Double the nodes between restarts each time"},
+        false,
+        &MipSolver::setGeometricRestartsEnabled};
+    Option<bool> incumbent_guided_restarts{
+        *this,
+        {"--[no-]incumbent-guided-restarts",
+         "After a restart, first take a node that holds the incumbent"},
+        false,
+        &MipSolver::setIncumbentGuidedRestartsEnabled};
+    Option<bool> restart_branch_diversification{
+        *this,
+        {"--[no-]restart-branch-diversification",
+         "After a restart, perturb the branching scores by --seed"},
+        false,
+        &MipSolver::setRestartBranchDiversificationEnabled};
+    Option<MipOverheadLimit> restart_overhead_allowance{
+        *this,
+        {"--restart-overhead-allowance",
+         "Let restarts take this share of the time limit, or this work without a limit", "off"},
+        overheadLimit(),
+        kUnset,
+        &MipSolver::setRestartOverheadAllowance};
+};
+
+}  // namespace mipx::cli
