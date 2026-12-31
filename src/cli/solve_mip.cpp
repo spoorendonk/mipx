@@ -214,6 +214,11 @@ void logConflictBench(const MipSolver& solver, const MipResult& result, const Lp
         static_cast<unsigned long long>(reasons.analyzed),
         static_cast<unsigned long long>(stats.bound_literal_checks),
         branching.conflict_term_choices, branching.conflict_term_changes);
+    log.log("Conflict bench back-off: nodes=%lld quiet=%lld raised=%lld reset=%lld\n",
+            static_cast<long long>(stats.back_off_nodes),
+            static_cast<long long>(stats.back_off_quiet),
+            static_cast<long long>(stats.back_off_raised),
+            static_cast<long long>(stats.back_off_reset));
 }
 
 void logRapidBench(const MipSolver& solver, const MipResult& result, Logger& log) {

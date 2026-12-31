@@ -462,6 +462,7 @@ $$
 | `--conflicts` | on | on, off |
 | `--bound-conflict-learning` | on | on, off |
 | `--conflict-ray-shortening` | off | on, off |
+| `--conflict-back-off` | off | on, off: learn at fewer nodes while conflicts prune and tighten little |
 | `--conflict-lp-proofs` | off | on, off |
 | `--reconvergence-cuts` | off | on, off |
 | `--conflict-restart-threshold` | 0 | 0 for no restarts |

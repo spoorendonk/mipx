@@ -116,6 +116,9 @@ public:
         return reasons_ ? &*reasons_ : nullptr;
     }
     void setReasonLevel(Int level) { reason_level_ = level; }
+    /// Record no reasons until the last checkpoint is popped: boundReasons() is
+    /// null meanwhile. Call it right after pushCheckpoint().
+    void pauseReasons();
     /// Count what the reasons take into `work`, or not if null. The counts must
     /// outlive the propagator or the next call.
     void countReasonWork(BoundReasonWork* work) {
@@ -450,6 +453,8 @@ private:
     std::vector<PendingBounds> activity_pending_;
 
     std::optional<BoundReasonTrail> reasons_;
+    std::optional<BoundReasonTrail> paused_reasons_;  // of pauseReasons()
+    std::size_t paused_at_ = 0;                       // the checkpoints when it was called
     Int reason_level_ = 0;
     Index global_rows_ = 0;
 

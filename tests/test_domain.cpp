@@ -590,6 +590,60 @@ TEST_CASE("Bound reasons: row antecedents survive tighter bounds and undo", "[do
     CHECK(trail.current(1, true) == y4);
 }
 
+TEST_CASE("Bound reasons: a pause lasts until its checkpoint is popped", "[domain][reasons]") {
+    // -x + y <= 0, as above.
+    const auto prob = makeProblem(2, 1, {{0, 0, -1}, {0, 1, 1}}, {-kInf}, {0}, {0, 0}, {10, 10},
+                                  {VarType::Integer, VarType::Integer});
+    DomainPropagator dp;
+    dp.load(prob, true);
+    dp.setBranchBound(0, true, 6, 1);
+    REQUIRE(dp.propagate());
+    const auto x6 = dp.boundReasons()->current(0, true);
+    const auto y6 = dp.boundReasons()->current(1, true);
+
+    dp.pushCheckpoint();
+    dp.pauseReasons();
+    CHECK(dp.boundReasons() == nullptr);
+    dp.setBranchBound(0, true, 4, 2);
+    REQUIRE(dp.propagate());
+    CHECK(dp.getUpper(1) == 4);
+    // A checkpoint within the pause does not end it, nor does a second call.
+    dp.pushCheckpoint();
+    dp.pauseReasons();
+    dp.setBranchBound(1, false, 5, 3);
+    CHECK_FALSE(dp.propagate());
+    dp.popCheckpoint();
+    CHECK(dp.boundReasons() == nullptr);
+    CHECK(dp.getUpper(1) == 4);
+    dp.popCheckpoint();
+
+    // The trail is as it was, and records again.
+    REQUIRE(dp.boundReasons() != nullptr);
+    CHECK_FALSE(dp.boundReasons()->contradiction());
+    CHECK(dp.getUpper(1) == 6);
+    CHECK(dp.boundReasons()->current(0, true) == x6);
+    CHECK(dp.boundReasons()->current(1, true) == y6);
+    dp.pushCheckpoint();
+    dp.setBranchBound(0, true, 2, 2);
+    REQUIRE(dp.propagate());
+    const auto& trail = *dp.boundReasons();
+    const auto& row = trail.reason(trail.current(1, true));
+    CHECK(row.endpoint.value == 2);
+    CHECK(row.level == 2);
+    CHECK(row.previous == y6);
+    CHECK(std::ranges::equal(row.supports.ids(), std::vector{trail.current(0, true)}));
+    dp.popCheckpoint();
+    CHECK(dp.boundReasons()->current(1, true) == y6);
+
+    // A load during a pause ends it.
+    dp.pushCheckpoint();
+    dp.pauseReasons();
+    dp.load(prob);
+    dp.pushCheckpoint();
+    dp.popCheckpoint();
+    CHECK(dp.boundReasons() == nullptr);
+}
+
 TEST_CASE("Bound reasons: implications retain each edge in a chain", "[domain][reasons]") {
     // a <= x fixes x from the branch a >= 1, then x => !y => z.
     const auto prob = makeProblem(4, 1, {{0, 3, 1}, {0, 0, -1}}, {-kInf}, {0}, {0, 0, 0, 0},

@@ -1,0 +1,17 @@
+#pragma once
+
+#include "mipx/mip_solver.h"
+
+#include <cstdint>
+
+namespace mipx::test {
+
+struct MipSolverConflictAccess {
+    static const auto& clauses(const MipSolver& solver) { return solver.conflict_pool_; }
+    /// The conflict back-off's window, which small models never fill.
+    static void setBackOffWindow(MipSolver& solver, std::uint64_t work) {
+        solver.conflict_back_off_window_ = work;
+    }
+};
+
+}  // namespace mipx::test

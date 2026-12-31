@@ -443,6 +443,8 @@ Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)
   --[no-]conflict-watches                 Index conflicts by watched bounds. Serial tree (default
                                           off)
+  --[no-]conflict-back-off                Learn conflicts at fewer nodes while they give little.
+                                          Serial tree (default off)
   --[no-]bound-conflict-learning          Learn 1-UIP conflicts of bound changes. More than one
                                           thread needs --parallel-conflicts (default on)
   --[no-]conflict-ray-shortening          Shorten conflicts with the LP's infeasibility proof

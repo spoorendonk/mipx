@@ -1,6 +1,7 @@
 // Children start from the bounds their parent's propagation and reduced-cost
 // fixing found (#928, MipSolver::setInheritBoundsEnabled).
 
+#include "mip_solver_conflict_access.h"
 #include "mipx/branching.h"
 #include "mipx/mip_solver.h"
 #include "mipx/mip_stats.h"
@@ -19,12 +20,6 @@
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
-
-namespace mipx::test {
-struct MipSolverConflictAccess {
-    static const auto& clauses(const MipSolver& solver) { return solver.conflict_pool_; }
-};
-}  // namespace mipx::test
 
 namespace {
 

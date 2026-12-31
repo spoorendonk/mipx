@@ -6,6 +6,7 @@
 #include "../src/mip/subtree_history.h"
 #include "cpu_clock.hpp"
 #include "logged_output.h"
+#include "mip_solver_conflict_access.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
 #include "mipx/mip_stats.h"
@@ -4368,6 +4369,69 @@ TEST_CASE("MipSolver: bound conflicts preserve a feasible optimum", "[mip][confl
     CHECK(stats.bound_conflicts_learned > 0);
     CHECK(stats.bound_conflict_tightenings > 0);
     CHECK(stats.bound_conflict_literals < stats.bound_conflict_path_literals);
+}
+
+TEST_CASE("MipSolver: the conflict back-off learns at fewer nodes while conflicts give little",
+          "[mip][conflicts]") {
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setCutsEnabled(false);
+    solver.setPresolve(false);
+    solver.setTreePresolveEnabled(false);
+    solver.setStrongBranchingEnabled(false);
+    solver.setSymmetryEnabled(false);
+    solver.load(buildSearchStagnationMip());
+    REQUIRE(solver.solve().status == Status::Infeasible);
+    const auto always = solver.getConflictStats();
+    CHECK(always.back_off_nodes == 0);
+
+    REQUIRE(always.bound_conflict_tightenings > 20);
+
+    solver.setConflictBackOffEnabled(true);
+    const auto solve = [&](std::uint64_t window) {
+        test::MipSolverConflictAccess::setBackOffWindow(solver, window);
+        REQUIRE(solver.solve().status == Status::Infeasible);
+        return solver.getConflictStats();
+    };
+    // Every window ends before 20 tightenings: the interval grows to its limit.
+    const auto quiet = solve(1);
+    CHECK(quiet.back_off_nodes > 0);
+    CHECK(quiet.back_off_quiet > quiet.back_off_nodes / 2);
+    CHECK(quiet.back_off_raised == 6);
+    CHECK(quiet.back_off_reset == 0);
+    CHECK(quiet.learned > 0);
+    CHECK(quiet.learned < always.learned / 2);
+
+    // The first window has too few, a later one enough.
+    const auto reset = solve(6000);
+    CHECK(reset.back_off_raised == 1);
+    CHECK(reset.back_off_reset == 1);
+    CHECK(reset.back_off_quiet > 0);
+    CHECK(reset.back_off_quiet < reset.back_off_nodes / 2);
+
+    // No window ends without them: all is learned as with the option off.
+    const auto steady = solve(1'000'000);
+    CHECK(steady.back_off_nodes > 0);
+    CHECK(steady.back_off_quiet == 0);
+    CHECK(steady.learned == always.learned);
+    CHECK(steady.bound_conflict_tightenings == always.bound_conflict_tightenings);
+
+    solver.load(buildSearchStagnationMipWithEscape());
+    for (const std::uint64_t window : {1, 1000}) {
+        test::MipSolverConflictAccess::setBackOffWindow(solver, window);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(1.0, 1e-9));
+        CHECK(solver.getConflictStats().back_off_quiet > 0);
+    }
+
+    // For one thread only.
+    solver.setParallelConflicts(true);
+    solver.setNumThreads(2);
+    test::MipSolverConflictAccess::setBackOffWindow(solver, 1);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(solver.getConflictStats().back_off_nodes == 0);
+    CHECK(solver.getReasonWork().loads == 0);
 }
 
 TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",

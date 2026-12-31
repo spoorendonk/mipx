@@ -275,7 +275,8 @@ void MipSolver::learnPropagationConflict(const std::vector<BranchDecision>& path
                                          std::optional<BoundReasonScope> fallback_scope,
                                          bool learn_nogood, DeferredConflicts* deferred,
                                          DeferredFixings* fixings) {
-    const bool learn_clause = learn_nogood && boundConflictLearningActive();
+    const bool learn_clause =
+        learn_nogood && boundConflictLearningActive() && !conflict_back_off_.quiet;
     const bool derive_cut = scratch.reconvergence_model != nullptr;
     if ((learn_clause || derive_cut) && dp.boundReasons() != nullptr) {
         if (fixings != nullptr) {
@@ -442,11 +443,14 @@ void MipSolver::publishConflict(ConflictClause clause, ConflictSource source,
         deferred->learned.push_back({std::move(clause), source});
         return;
     }
-    clause.id = ++last_conflict_id_;
-    ++conflict_stats_.learned;
-    conflict_stats_.learned_literals += static_cast<std::int64_t>(clause.literals.size());
-    conflict_stats_.lp_infeasible_conflicts += source == ConflictSource::LpInfeasible;
-    conflict_stats_.bound_infeasible_conflicts += source == ConflictSource::BoundInfeasible;
+    const bool quiet = conflict_back_off_.quiet;
+    if (!quiet) {
+        clause.id = ++last_conflict_id_;
+        ++conflict_stats_.learned;
+        conflict_stats_.learned_literals += static_cast<std::int64_t>(clause.literals.size());
+        conflict_stats_.lp_infeasible_conflicts += source == ConflictSource::LpInfeasible;
+        conflict_stats_.bound_infeasible_conflicts += source == ConflictSource::BoundInfeasible;
+    }
 
     clause.rapid_learning = source == ConflictSource::RootRapidLearning;
     if (conflict_restart_threshold_ > 0 && !clause.literals.empty() &&
@@ -472,6 +476,11 @@ void MipSolver::publishConflict(ConflictClause clause, ConflictSource source,
         }
     }
 
+    if (quiet) {
+        clause.literals.clear();  // it has no watches to remove
+        recycleConflictClause(std::move(clause));
+        return;
+    }
     if (conflict_watches_ && !clause.bound_scope && !clause.literals.empty()) {
         // Moving the owning vector between pool entries preserves its buffer.
         static_assert(std::is_nothrow_move_constructible_v<ConflictClause>);
@@ -611,7 +620,8 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
     // propagators on subsequent bound changes belongs to #119.
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     const auto& pool = readableConflictPool(deferred);
-    auto* const literal_checks = conflict_bench_stats_ ? &stats.bound_literal_checks : nullptr;
+    auto* const literal_checks =
+        conflict_bench_stats_ || conflictBackOffActive() ? &stats.bound_literal_checks : nullptr;
     for (std::size_t index = 0; index < pool.size(); ++index) {
         const ConflictClause& clause = pool[index];
         if (!clause.bound_scope) {
@@ -656,6 +666,33 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
         return false;
     }
     return true;
+}
+
+void MipSolver::updateConflictBackOff() {
+    // Settled with the window on swath3, gmu-35-40 and neos17 (#1174).
+    constexpr std::int64_t kWindowGives = 20;
+    constexpr Int kMaxInterval = 64;
+
+    auto& state = conflict_back_off_;
+    const std::uint64_t work = recordedReasonWork() + conflict_stats_.bound_literal_checks;
+    const auto gives = static_cast<std::int64_t>(conflict_stats_.pruned) +
+                       static_cast<std::int64_t>(conflict_stats_.bound_conflict_tightenings);
+    const bool useful = gives - state.gives_mark >= kWindowGives;
+    if (useful || work - state.work_mark >= conflict_back_off_window_) {
+        const Int interval = useful ? 1 : std::min(2 * state.interval, kMaxInterval);
+        conflict_stats_.back_off_raised += interval > state.interval;
+        if (interval < state.interval) {
+            ++conflict_stats_.back_off_reset;
+            state.until_learning = 0;
+        }
+        state.interval = interval;
+        state.work_mark = work;
+        state.gives_mark = gives;
+    }
+    state.quiet = state.until_learning > 0;
+    state.until_learning = state.quiet ? state.until_learning - 1 : state.interval - 1;
+    ++conflict_stats_.back_off_nodes;
+    conflict_stats_.back_off_quiet += state.quiet;
 }
 
 void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {

@@ -20,6 +20,12 @@ struct ConflictOptions : OptionGroup {
         {"--[no-]conflict-watches", "Index conflicts by watched bounds. Serial tree"},
         false,
         &MipSolver::setConflictWatchesEnabled};
+    Option<bool> conflict_back_off{
+        *this,
+        {"--[no-]conflict-back-off",
+         "Learn conflicts at fewer nodes while they give little. Serial tree"},
+        false,
+        &MipSolver::setConflictBackOffEnabled};
     Option<bool> bound_conflict_learning{
         *this,
         {"--[no-]bound-conflict-learning",
