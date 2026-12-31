@@ -1399,12 +1399,12 @@ TEST_CASE("Crossover clean-up: a MIP's root keeps no final tolerance",
     const DualSimplexOptions mip = crossoverCleanupOptions(true);
     CHECK(mip.final_dual_tolerance == 0.0);
     CHECK(mip.final_primal_tolerance == 0.0);
-    CHECK_FALSE(mip.auto_dse_each_solve);
+    CHECK(mip.pricing == PricingStrategy::Devex);
     const DualSimplexOptions lp = crossoverCleanupOptions(false);
     CHECK(lp.final_dual_tolerance == DualSimplexOptions{}.final_dual_tolerance);
     CHECK(lp.final_dual_tolerance > 0.0);
     CHECK(lp.final_primal_tolerance == 0.0);
-    CHECK(lp.auto_dse_each_solve);
+    CHECK(lp.pricing == PricingStrategy::Auto);
     // What it sets itself, on both.
     for (const DualSimplexOptions& o : {mip, lp}) {
         CHECK(o.scaling_strategy == ScalingStrategy::Auto);

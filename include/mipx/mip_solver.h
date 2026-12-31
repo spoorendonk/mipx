@@ -367,8 +367,8 @@ public:
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
     /// each, and its own deadlines. The search starts from
-    /// DualSimplexOptions::mip(), an LP's defaults but for the steepest edge
-    /// fields and keep_start_factors.
+    /// DualSimplexOptions::mip(), an LP's defaults but for Devex pricing and
+    /// keep_start_factors.
     /// A model loaded with no integers and no native SOS sets is solved on
     /// DualSimplexOptions{} unless this is called.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
@@ -423,8 +423,8 @@ public:
     void setRootLpFolding(bool enabled) { root_lp_folding_ = enabled; }
     [[nodiscard]] bool getRootLpFolding() const { return root_lp_folding_; }
     /// Keep DSE weights in every dual simplex the search creates, overriding
-    /// the LP options' retain_dse_weights; until called, theirs applies (off
-    /// in mip(), on in a pure LP's DualSimplexOptions{}, #666).
+    /// the LP options' retain_dse_weights; until called, theirs applies. Devex
+    /// pricing, which the search starts from, does not read it.
     void setDualRetainDseWeights(bool enabled) { dual_retain_dse_weights_ = enabled; }
     void setBarrierAlgorithm(BarrierAlgorithm algo) { barrier_algorithm_ = algo; }
     void setBarrierOrdering(BarrierOrdering ord) { barrier_ordering_ = ord; }
@@ -1206,10 +1206,8 @@ public:
     /// zero dual steps (DualSimplexOptions::enable_stall_cost_perturbation and
     /// its 8-step threshold, #991). Re-solves that do not stall take the path
     /// they take without it: switching the option at the loop's ends keeps the
-    /// pricing weights unless retain_dse_weights is on with Devex pricing
-    /// (DualSimplexSolver::setOptions), and mip() has it off. The root
-    /// LP and the tree's LPs stay as their own options have them. Off by
-    /// default.
+    /// pricing weights. The root LP and the tree's LPs stay as their own options
+    /// have them. Off by default.
     void setRootCutStallCostPerturbation(bool enabled) {
         root_cut_stall_cost_perturbation_ = enabled;
     }

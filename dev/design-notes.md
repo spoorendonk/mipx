@@ -77,9 +77,9 @@ turn on.
 ## Defaults
 
 - `MipSolver` starts from `DualSimplexOptions::mip()`: the LP defaults but for
-  the steepest edge fields it lists (#1145) and `keep_start_factors` (#1162). It
-  turns both final tolerances off on a MIP itself. So a new LP default reaches a
-  MIP's LPs too: smoke it there.
+  Devex pricing with the bound flips of `Auto` (#1145, #1169) and
+  `keep_start_factors` (#1162). It turns both final tolerances off on a MIP
+  itself. So a new LP default reaches a MIP's LPs too: smoke it there.
 - **A MIP's LPs start from the factors in memory** when these are of the same
   basis (#1162, `keep_start_factors`). A quarter of the time spent on factors
   went to such starts: a child right after its parent, and a node's LP solved

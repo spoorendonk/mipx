@@ -5,11 +5,16 @@
 namespace mipx::test {
 
 /// The dual simplex without the settings that change its path most: no box
-/// phase 1, bound flips, Forrest-Tomlin update, power-of-two scaling or final
-/// tolerances. For a test that needs a primal phase, a verdict that fails its
-/// check or a pivot count.
+/// phase 1, bound flips, Forrest-Tomlin update, power-of-two scaling, kept or
+/// exact steepest edge weights or final tolerances. For a test that needs a
+/// primal phase, a verdict that fails its check or a pivot count.
 inline DualSimplexOptions plainDualOptions() {
-    DualSimplexOptions o = DualSimplexOptions::mip();
+    DualSimplexOptions o;
+    o.dse_fallback_rule = DseFallbackRule::Cost;
+    o.retain_dse_weights = false;
+    o.dse_exact_pivot_weight = false;
+    o.warm_exact_dse_init = false;
+    o.auto_dse_each_solve = false;
     o.scaling_strategy = ScalingStrategy::Auto;
     o.scaling_round_pow2 = false;
     o.enable_primal_devex = false;

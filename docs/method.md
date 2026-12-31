@@ -90,15 +90,15 @@ over the nonbasic $j$ whose $\alpha_j$ has the sign that repairs row $p$.
 \end{algorithm}
 ```
 
-- **Pricing:** dual steepest edge, falling back to Devex ([Forrest and Goldfarb, 1992](https://doi.org/10.1007/BF01581089)) when its solves are much denser than the others or its weights drift; in a MIP's search, when it takes over 20% of the work or after 50 degenerate pivots in a row.
+- **Pricing:** dual steepest edge, falling back to Devex ([Forrest and Goldfarb, 1992](https://doi.org/10.1007/BF01581089)) when its solves are much denser than the others or its weights drift; Devex from the first pivot in a MIP's search.
 - **Ratio test:** Harris's two passes with bound flips ([Maros, 2003](https://doi.org/10.1007/978-1-4615-0257-9)), translated from HiGHS ([Huangfu and Hall, 2018](https://doi.org/10.1007/s12532-017-0130-5)).
 - **Perturbation:** $c_j$ moves by $(1 + u_j)(1 + |c_j|)\, 5 \cdot 10^{-7}\, C$ towards its dual feasible side, $u_j \in [0, 1)$ a fixed pseudorandom number and $C$ a damped $\max_j |c_j|$. A warm start is perturbed only after 128 zero dual steps in a row.
 - **Tolerances:** an LP ends with a clean-up that holds $d$ and the bounds to $10^{-9}$; a MIP's LPs keep $10^{-7}$.
 
 | Name | Default | Options |
 |---|---|---|
-| `--dual-pricing` | `auto` | `auto`, `dse`, `devex` |
-| `--dual-dse-fallback` | `highs`; `cost` for a MIP | `cost`, `highs` |
+| `--dual-pricing` | `auto`; `devex` for a MIP | `auto`, `dse`, `devex` |
+| `--dual-dse-fallback` | `highs` | `cost`, `highs` |
 | `--dual-scaling` | `ruiz` | `auto`, `equilibration`, `geomean`, `ruiz`, `pow2` |
 | `--dual-box-phase1` | on | on, off |
 | `--dual-bfrt` | on | on, off |

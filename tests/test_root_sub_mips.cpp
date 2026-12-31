@@ -1276,6 +1276,13 @@ TEST_CASE("Root sub-MIPs: they improve an incumbent and keep the optimum", "[roo
     Int rens_ran = 0;
     Int nothing_better = 0;
     Int same_tree = 0;
+    // Steepest edge that keeps no weights starts each solve from unit ones.
+    // Devex goes on from the root's, which the RENS dive's setBasis() resets,
+    // and then the same tree can take other pivots.
+    DualSimplexOptions no_kept_weights = DualSimplexOptions::mip();
+    no_kept_weights.pricing = PricingStrategy::SteepestEdge;
+    no_kept_weights.retain_dse_weights = false;
+    no_kept_weights.warm_exact_dse_init = false;
     for (Int k = 0; k < 200; ++k) {
         LpProblem lp = randomModel(rng, 4 + k % 5);
         if (k % 4 == 3) {
@@ -1286,6 +1293,7 @@ TEST_CASE("Root sub-MIPs: they improve an incumbent and keep the optimum", "[roo
 
         MipSolver plain;
         useWeakRoot(plain);
+        plain.setLpOptions(no_kept_weights);
         plain.setRootSubMipsEnabled(false);
         plain.load(lp);
         const MipResult without = plain.solve();
@@ -1294,6 +1302,7 @@ TEST_CASE("Root sub-MIPs: they improve an incumbent and keep the optimum", "[roo
 
         MipSolver solver;
         useWeakRoot(solver);
+        solver.setLpOptions(no_kept_weights);
         solver.setRootSubMipsEnabled(true);
         solver.setSubMipRinsEnabled(false);  // Its LP iterations come on top of the tree's.
         solver.load(lp);

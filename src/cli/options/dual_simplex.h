@@ -41,7 +41,9 @@ struct DualSimplexGroup : OptionGroup {
     }
     Option<PricingStrategy> dual_pricing{
         *this,
-        {"--dual-pricing", "Row pricing: auto is dual steepest edge with a fallback to Devex"},
+        {"--dual-pricing",
+         "Row pricing: auto is dual steepest edge with a fallback to Devex. A MIP prices on Devex "
+         "unless --dual-option pricing=NAME is given"},
         choice<PricingStrategy>({{"auto", PricingStrategy::Auto},
                                  {"dse", PricingStrategy::SteepestEdge},
                                  {"devex", PricingStrategy::Devex}}),
@@ -57,8 +59,8 @@ struct DualSimplexGroup : OptionGroup {
     Option<Int> dual_devex_stall_switch{
         *this,
         {"--dual-devex-stall-switch",
-         "Under auto pricing, return to steepest edge after N pivots on Devex. Negative is "
-         "never"},
+         "Under auto pricing, return to steepest edge after N pivots on Devex. 0 is never, "
+         "-1 the larger of 50000 and 25 a row"},
         Reader<Int>{"N",
                     [](const std::string& name, Words words) -> std::expected<Int, Refusal> {
                         char* end = nullptr;
@@ -76,9 +78,7 @@ struct DualSimplexGroup : OptionGroup {
     Option<bool> dual_retain_dse_weights{
         *this,
         {"--dual-[no-]retain-dse-weights",
-         "Keep the steepest edge weights across refactorizations and warm starts",
-         lpAndMip(DualSimplexOptions{}.retain_dse_weights,
-                  DualSimplexOptions::mip().retain_dse_weights)},
+         "Keep the steepest edge weights across refactorizations and warm starts"},
         &DualSimplexOptions::retain_dse_weights};
     Option<bool> dual_dse_exact_pivot_weight{
         *this,

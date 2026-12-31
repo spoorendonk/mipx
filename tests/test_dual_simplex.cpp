@@ -3613,10 +3613,14 @@ TEST_CASE("DualSimplex: power-of-two scale factors read bounds back exactly",
     CHECK_THAT(rounded_cut.objective, WithinAbs(plain_cut.objective, 1e-9));
 }
 
-TEST_CASE("MipSolver: a MIP takes mip()'s steepest edge fields, a pure LP does not", "[mip][lp]") {
+TEST_CASE("MipSolver: a MIP takes mip()'s Devex pricing, a pure LP does not", "[mip][lp]") {
     // #609, #1145: the tree starts from mip(), a plain LP solved through
     // MipSolver from an LP's defaults, and setLpOptions wins over both.
-    CHECK_FALSE(MipSolver().getLpOptions().auto_dse_each_solve);
+    CHECK(MipSolver().getLpOptions().pricing == PricingStrategy::Devex);
+    // The bound flips stay those of an LP's Auto (#1169).
+    CHECK(MipSolver().getLpOptions().bfrtEnabled() == DualSimplexOptions{}.bfrtEnabled());
+    CHECK(MipSolver().getLpOptions().adaptiveBfrtEnabled() ==
+          DualSimplexOptions{}.adaptiveBfrtEnabled());
     CHECK(MipSolver().getLpOptions().keep_start_factors);  // #1162
     CHECK_FALSE(DualSimplexOptions{}.keep_start_factors);
     const auto lp = buildBoxedRangedLP(40, 120);
@@ -6388,6 +6392,81 @@ TEST_CASE("DualSimplex: a solve from a kept basis starts from its pricing weight
         REQUIRE(solver.solve().iterations == 0);
         CHECK(rowWeights() == (keep_weights ? node_weights : unit));
     }
+}
+
+TEST_CASE("DualSimplex: kept Devex weights start a solve after rows were added",
+          "[dual_simplex][kept_basis]") {
+    // The exact steepest edge weights that an edit asks for (#774) stay
+    // pending on Devex, which computes none, and dropped the kept ones (#1169).
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    const auto options = DualSimplexOptions::mip();
+    REQUIRE(options.pricing == PricingStrategy::Devex);
+    REQUIRE(options.warm_exact_dse_init);
+    solver.setOptions(options);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto columns = basicColumns(solver, lp.num_cols);
+    REQUIRE(columns.size() > 2);
+    // A cut on two fractional columns.
+    const std::vector<Index> starts = {0};
+    const std::vector<Index> indices = {columns[0], columns[1]};
+    const std::vector<Real> values = {1.0, 1.0};
+    const auto x = solver.getPrimalValues();
+    const std::vector<Real> lower = {-kInf};
+    const std::vector<Real> upper = {
+        0.5 * (x[static_cast<std::size_t>(columns[0])] + x[static_cast<std::size_t>(columns[1])])};
+    solver.addRows(starts, indices, values, lower, upper);
+    const auto cut = solver.solve();
+    REQUIRE(cut.status == Status::Optimal);
+    REQUIRE(cut.iterations > 0);
+
+    const auto rowWeights = [&] {
+        const auto weights = mipx::test::DualSimplexPricingAccess::rowWeights(solver);
+        return std::vector<Real>(weights.begin(), weights.end());
+    };
+    const auto node_weights = rowWeights();
+    REQUIRE(node_weights != std::vector<Real>(node_weights.size(), 1.0));
+    auto kept = solver.keepBasis();
+    REQUIRE(kept);
+    const Index fixed = columns.back();
+    for (int probe = 0; probe < 2; ++probe) {
+        CAPTURE(probe);
+        solver.setColBounds(fixed, 0.0, 0.0);
+        REQUIRE(solver.solve().iterations > 0);
+        solver.setColBounds(fixed, 0.0, 1.0);
+        REQUIRE(solver.returnToBasis(*kept, true));
+        // No pivot, so the weights it ends with are those it started from.
+        REQUIRE(solver.solve().iterations == 0);
+        CHECK(rowWeights() == node_weights);
+    }
+}
+
+TEST_CASE("DualSimplex: a change of another option keeps the Devex weights", "[dual_simplex]") {
+    // MipSolver changes the deadline of a live solver before most solves, with
+    // mip()'s retain_dse_weights on, which only steepest edge reads (#1169).
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(DualSimplexOptions::mip());
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto rowWeights = [&] {
+        const auto weights = mipx::test::DualSimplexPricingAccess::rowWeights(solver);
+        return std::vector<Real>(weights.begin(), weights.end());
+    };
+    const auto root_weights = rowWeights();
+    REQUIRE(root_weights != std::vector<Real>(root_weights.size(), 1.0));
+    auto options = solver.getOptions();
+    REQUIRE(options.pricing == PricingStrategy::Devex);
+    REQUIRE(options.retain_dse_weights);
+    options.enable_stall_cost_perturbation = !options.enable_stall_cost_perturbation;
+    solver.setOptions(options);
+    CHECK(rowWeights() == root_weights);
+    // No pivot, so the weights it ends with are those it started from.
+    REQUIRE(solver.solve().iterations == 0);
+    CHECK(rowWeights() == root_weights);
 }
 
 TEST_CASE("DualSimplex: a kept basis outlives another basis but no edit of the model",

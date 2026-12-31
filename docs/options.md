@@ -501,14 +501,16 @@ Dual simplex (LPs; on a MIP only --dual-option, --dual-retain-dse-weights and --
   --dual-option NAME=VALUE                Set a DualSimplexOptions field by its name, after every
                                           other --dual option. Repeatable
   --dual-pricing auto|dse|devex           Row pricing: auto is dual steepest edge with a fallback to
-                                          Devex (default auto)
+                                          Devex. A MIP prices on Devex unless --dual-option
+                                          pricing=NAME is given (default auto)
   --dual-dse-fallback cost|highs          When auto pricing falls back: by the share of work
                                           steepest edge takes, or by HiGHS's density and
                                           weight-error rule (default highs)
   --dual-devex-stall-switch N             Under auto pricing, return to steepest edge after N pivots
-                                          on Devex. Negative is never (default -1)
+                                          on Devex. 0 is never, -1 the larger of 50000 and 25 a row
+                                          (default -1)
   --dual-[no-]retain-dse-weights          Keep the steepest edge weights across refactorizations and
-                                          warm starts (default on, off for a MIP)
+                                          warm starts (default on)
   --dual-[no-]dse-exact-pivot-weight      Compute the leaving row's steepest edge weight exactly
                                           (default on)
   --dual-highs-devex-update               HiGHS's update of the Devex weights (default off)

@@ -280,7 +280,13 @@ int main(int argc, char** argv) {
     // The path that reached the recorded bases, so the solver's defaults
     // (#609) do not move them, nor the logical jitter pure DSE now gets by
     // default (#642), nor a tie that the untracked row price breaks (#894).
-    DualSimplexOptions dopts = DualSimplexOptions::mip();
+    // The bound flips follow the pricing.
+    DualSimplexOptions dopts;
+    dopts.dse_fallback_rule = DseFallbackRule::Cost;
+    dopts.retain_dse_weights = false;
+    dopts.dse_exact_pivot_weight = false;
+    dopts.warm_exact_dse_init = false;
+    dopts.auto_dse_each_solve = false;
     dopts.row_price_untracked = false;
     dopts.pricing = opt.pricing;
     dopts.cost_perturbation_logical_jitter = false;

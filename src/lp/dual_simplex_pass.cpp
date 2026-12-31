@@ -2086,9 +2086,11 @@ void DualSimplexSolver::Pass::startPricing() {
                            s.options_.pricing == PricingStrategy::Auto) &&
                           !s.dse_fell_back_;
 
-    // The kept weights (#890) start this pass if its pricing is their kind.
-    const bool kept_weights = kept_start && s.kept_start_weights_ && !s.dse_exact_init_pending_ &&
-                              s.dse_active_ == want_dse;
+    // The kept weights (#890) start this pass if its pricing is their kind. An
+    // exact initialization still pending after an edit is DSE's alone: on Devex
+    // it stays pending, and must not drop the weights at every start (#1169).
+    const bool kept_weights = kept_start && s.kept_start_weights_ &&
+                              !(want_dse && s.dse_exact_init_pending_) && s.dse_active_ == want_dse;
     if (kept_start && !kept_weights) {
         std::fill(s.devex_weights_.begin(), s.devex_weights_.end(), 1.0);
         s.dse_row_exact_.clear();

@@ -2136,13 +2136,14 @@ TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
 
         bool operator==(const Summary&) const = default;
     };
-    const auto solve = [&](const std::string& flags) {
+    const auto solve = [&](const std::string& flags, std::string_view warning = "") {
         INFO(flags);
         const auto run = runSolver(
             "'" + path + "' --threads 1 --no-cuts --no-root-restart --no-cutoff-probing " + flags);
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 2.8800000000e+02"));
-        CHECK_FALSE(run.mentions("Warning"));
+        CHECK(run.mentions("Warning") == !warning.empty());
+        CHECK(run.output.find(warning) != std::string::npos);
         const auto line = [&](std::string_view key) {
             const auto at = run.output.find(key);
             REQUIRE(at != std::string::npos);
@@ -2155,17 +2156,33 @@ TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
     // iterations another pricing cannot repeat the summary by chance.
     const auto plain = solve("");
     REQUIRE(plain.work > 0.0);
-    CHECK(solve("--dual-option pricing=devex") != plain);
+    const auto automatic = solve("--dual-option pricing=auto");
+    CHECK(automatic != plain);
     // At its mip() value it changes nothing, so the other fields are
     // mip()'s too, not an LP's.
-    CHECK(solve("--dual-option auto_dse_each_solve=off") == plain);
+    CHECK(solve("--dual-option pricing=devex") == plain);
+    CHECK(solve("--dual-option auto_dse_each_solve=on") == plain);
 
     // MipSolver sets the next field over its LP options, from a setting of
     // its own, and the option still goes last.
-    const auto retained = solve("--dual-option retain_dse_weights=on");
-    CHECK(retained != plain);
-    CHECK(solve("--dual-retain-dse-weights") == retained);
-    CHECK(solve("--dual-retain-dse-weights --dual-option retain_dse_weights=off") == plain);
+    const std::string steepest = "--dual-option pricing=auto ";
+    const auto dropped = solve(steepest + "--dual-option retain_dse_weights=off");
+    CHECK(dropped != automatic);
+    CHECK(solve(steepest + "--dual-no-retain-dse-weights") == dropped);
+    CHECK(solve(steepest + "--dual-no-retain-dse-weights --dual-option retain_dse_weights=on") ==
+          automatic);
+
+    // Devex, a MIP's own pricing, reads neither of these, and only Auto the
+    // second: a warning, and nothing changes (#1169).
+    CHECK(solve("--dual-retain-dse-weights", "Warning: --dual-retain-dse-weights is ignored") ==
+          plain);
+    CHECK(solve("--dual-no-retain-dse-weights",
+                "Warning: --dual-no-retain-dse-weights is ignored") == plain);
+    CHECK(solve("--dual-devex-stall-switch 1", "Warning: --dual-devex-stall-switch is ignored") ==
+          plain);
+    static_cast<void>(solve("--dual-devex-stall-switch 1 --dual-option pricing=dse",
+                            "Warning: --dual-devex-stall-switch is ignored"));
+    CHECK(solve(steepest + "--dual-devex-stall-switch -1") == automatic);
 
     std::filesystem::remove(path);
 }

@@ -48,12 +48,33 @@ RootLpPolicy rootLpPolicy(LpMode method) {
 }
 
 /// The options of the dual simplex that a MIP takes, over the search's own,
-/// DualSimplexOptions::mip().
+/// DualSimplexOptions::mip(). One that the pricing of the search's LPs does not
+/// read is warned about and not passed on: it would still reach the solve after
+/// the root's work cap, or lift that cap (MipSolver::getRootLpWorkCap).
 void setDualOptions(MipSolver& solver, const DualSimplexGroup& options) {
-    if (options.dual_retain_dse_weights.given()) {
+    // mip()'s Devex unless --dual-option names another.
+    auto assigned = solver.getLpOptions();
+    options.assignTo(assigned);
+    bool retain_given = options.dual_retain_dse_weights.given();
+    if (retain_given && assigned.pricing == PricingStrategy::Devex) {
+        std::fprintf(stderr,
+                     "Warning: --dual-%sretain-dse-weights is ignored under a MIP's Devex pricing; "
+                     "--dual-option pricing=auto or pricing=dse changes it\n",
+                     *options.dual_retain_dse_weights ? "" : "no-");
+        retain_given = false;
+    }
+    bool stall_switch_given = options.dual_devex_stall_switch.given();
+    if (stall_switch_given && assigned.pricing != PricingStrategy::Auto) {
+        std::fprintf(stderr,
+                     "Warning: --dual-devex-stall-switch is ignored on a MIP without "
+                     "--dual-option pricing=auto\n");
+        stall_switch_given = false;
+    }
+
+    if (retain_given) {
         solver.setDualRetainDseWeights(*options.dual_retain_dse_weights);
     }
-    if (options.dual_devex_stall_switch.given()) {
+    if (stall_switch_given) {
         auto lp_opts = solver.getLpOptions();
         lp_opts.devex_stall_dse_switch_pivots = *options.dual_devex_stall_switch;
         solver.setLpOptions(lp_opts);
@@ -61,7 +82,7 @@ void setDualOptions(MipSolver& solver, const DualSimplexGroup& options) {
     if (!options.dual_option_assignments.empty()) {
         // Last, as on an LP solve.
         auto lp_opts = solver.getLpOptions();
-        if (options.dual_retain_dse_weights.given()) {
+        if (retain_given) {
             lp_opts.retain_dse_weights = *options.dual_retain_dse_weights;
         }
         options.assignTo(lp_opts);

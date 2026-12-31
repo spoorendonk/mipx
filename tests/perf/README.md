@@ -973,9 +973,9 @@ adjacency, supernodes) the mean of N more factorizations with
 `SparseLU::setFactorProfiling` on, with their mean total as
 `profiled_seconds`, so the profile's own cost shows. `--dual-pricing`, `--dual-lu-update` and
 `--dual-lu-dense-switch` take `mipx-solve`'s values. The pivots run under
-`DualSimplexOptions::mip()` with the logical jitter and
-`row_price_untracked` off, so pure DSE's default jitter (#642) does not move
-the bases. A change of the LP defaults does.
+the LP defaults with the logical jitter, `row_price_untracked` and #666's
+steepest edge fields off (`lu_bench.cpp` lists them), so that these do not
+move the bases. A change of another LP default does.
 `--dual-lu-prepass on`
 turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the
 timed factorizations only, so both settings factorize the same basis; its
@@ -1507,8 +1507,10 @@ enable_adaptive_bfrt=unset` to let it follow the pricing, as it does under
 On a MIP (#811) `mipx-solve --dual-option` sets the field on the options the
 search's LPs start from, `DualSimplexOptions::mip()`, again after the other
 `--dual-*` flags a MIP takes; a field that none of them names keeps its
-`mip()` value. A MIP prints no `--dual-path-stats` lines, so the options
-that only count for them (`actual_work_counter`) show nothing there.
+`mip()` value, so `pricing=auto` or `dse` prices with an LP's steepest edge
+fields, but `pricing=dse` keeps `mip()`'s bound flips. A MIP prints no
+`--dual-path-stats` lines, so the options that only count for them
+(`actual_work_counter`) show nothing there.
 All dual simplex solves of the search take it: the root (racing root
 included), nodes, strong branching, heuristics, parallel workers and
 sub-MIPs. The simplex that cleans up after a barrier root does not, the one

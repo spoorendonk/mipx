@@ -88,7 +88,7 @@ struct DualSimplexOptions {
     // fall back to Devex.
     Real dse_fallback_cost_ratio = 0.20;
     // Which rule moves Auto from DSE to Devex. Cost: the three controls above
-    // plus a degenerate streak of dse_fallback_window pivots (mip()'s).
+    // plus a degenerate streak of dse_fallback_window pivots.
     // HiGHS (the default since #666, with retain_dse_weights and
     // dse_exact_pivot_weight): HEkk::switchToDevex. An iteration is costly when the DSE FTRAN's
     // running density over the largest of the BTRAN's, the FTRAN's and the
@@ -128,7 +128,7 @@ struct DualSimplexOptions {
     // HiGHS, a near-optimal start still begins on DSE. On by default (#775:
     // on #471's seven sequences, the same pivots on the default warm path
     // but for planar150's carried fallback, -0.7% there; with warm_box_phase1
-    // and #519's kept bases, 57.3 s to 50.0 s). mip() has it off.
+    // and #519's kept bases, 57.3 s to 50.0 s).
     bool auto_dse_each_solve = true;
 
     // DSE weight initialization.
@@ -207,7 +207,7 @@ struct DualSimplexOptions {
     // On the CommaLAB recordings (#471) with warm_box_phase1, grid9's warm
     // iterations went from 1.29x HiGHS's to 1.12x, planar150's from 1.46x to
     // 1.10x, with all m rows recomputed. On by default with warm_box_phase1
-    // (see there); off in mip().
+    // (see there).
     // Only the rows whose weight is not known to be exact are recomputed
     // (#829; on eight CommaLAB sequences 0.97 of the CPU time of recomputing
     // all m, #1146). An edit leaves most rows B^{-T} e_i as they were: addCols
@@ -668,7 +668,7 @@ struct DualSimplexOptions {
     const std::atomic<bool>* stop_flag = nullptr;
 
     // Keep DSE weights for the current basis across reinversions and warm
-    // solves. On by default (#666); mip() has it off.
+    // solves. On by default (#666). Devex does not read it.
     bool retain_dse_weights = true;
 
     // Under DSE, replace the leaving row's updated weight with its exact
@@ -676,8 +676,7 @@ struct DualSimplexOptions {
     // are updated, as HiGHS does. The update reads that weight for every
     // row, so a stale one (the 1.0 reset, say) drives the others down to the
     // clamp. #536 has the forced-DSE A/B. On by default with
-    // retain_dse_weights and DseFallbackRule::HiGHS (#666); mip() has it
-    // off.
+    // retain_dse_weights and DseFallbackRule::HiGHS (#666).
     bool dse_exact_pivot_weight = true;
 
     // Hold a warm Optimal whose point holds in the model's units
@@ -724,22 +723,21 @@ struct DualSimplexOptions {
         return cost_perturbation_logical_jitter.value_or(pricing == PricingStrategy::SteepestEdge);
     }
 
-    /// What MipSolver's LPs start from: an LP's defaults but for the steepest
-    /// edge fields it sets and keep_start_factors, which is on. The steepest
-    /// edge fields save iterations on node LPs too, but each one then costs
-    /// more than that saves, and no length of the solves tells node LPs from
-    /// an LP sequence, which needs them. MipSolver turns the two final
-    /// tolerances off itself.
+    /// What MipSolver's LPs start from: an LP's defaults but for Devex pricing,
+    /// with the bound flips that Auto has, and keep_start_factors, which is on.
+    /// Steepest edge saves iterations on node LPs too, but each one then costs
+    /// more than that saves, and no length of the solves tells node LPs from an
+    /// LP sequence, which needs it. MipSolver turns the two final tolerances
+    /// off itself.
     [[nodiscard]] static DualSimplexOptions mip();
 };
 
 inline DualSimplexOptions DualSimplexOptions::mip() {
     DualSimplexOptions o;
-    o.dse_fallback_rule = DseFallbackRule::Cost;
-    o.retain_dse_weights = false;
-    o.dse_exact_pivot_weight = false;
-    o.warm_exact_dse_init = false;
-    o.auto_dse_each_solve = false;
+    o.pricing = PricingStrategy::Devex;
+    // Unset, these two follow the pricing.
+    o.enable_bfrt = true;
+    o.enable_adaptive_bfrt = false;
     o.keep_start_factors = true;
     return o;
 }

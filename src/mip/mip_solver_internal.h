@@ -112,8 +112,7 @@ inline void setLpDeadline(DualSimplexSolver& lp, Deadline deadline) {
 inline void setLpPricingOptions(DualSimplexSolver& lp, const DualSimplexOptions& lp_options,
                                 std::optional<bool> retain_dse) {
     auto opts = lp_options;
-    // Unless setDualRetainDseWeights was called, the options' own value: an
-    // LP's defaults keep the weights (#666), the search's, mip(), do not.
+    // Unless setDualRetainDseWeights was called, the options' own value.
     opts.retain_dse_weights = retain_dse.value_or(lp_options.retain_dse_weights);
     lp.setOptions(opts);
 }
