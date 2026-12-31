@@ -1297,6 +1297,18 @@ void MipSolver::SolveRun::startGpuSearch() {
     }
 }
 
+PdlpOptions MipSolver::rootPdlpOptions() const {
+    PdlpOptions options;
+    options.verbose = false;
+    options.mip_simplex = true;
+    options.use_gpu = barrier_algorithm_ == BarrierAlgorithm::Auto ||
+                      barrier_algorithm_ == BarrierAlgorithm::GpuCholesky ||
+                      barrier_algorithm_ == BarrierAlgorithm::GpuAugmented;
+    options.gpu_min_rows = pdlp_gpu_min_rows_;
+    options.gpu_min_nnz = pdlp_gpu_min_nnz_;
+    return options;
+}
+
 std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
     setLpPricingOptions(lp, s.lpOptions(), s.dual_retain_dse_weights_);
     lp.load(s.problem_);
@@ -1414,12 +1426,7 @@ std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
             out.used_gpu = solver.usedGpu();
         } else {
             PdlpSolver solver;
-            PdlpOptions opts;
-            opts.verbose = false;
-            opts.mip_simplex = true;
-            opts.use_gpu = (s.barrier_algorithm_ == BarrierAlgorithm::Auto ||
-                            s.barrier_algorithm_ == BarrierAlgorithm::GpuCholesky ||
-                            s.barrier_algorithm_ == BarrierAlgorithm::GpuAugmented);
+            PdlpOptions opts = s.rootPdlpOptions();
             opts.stop_flag = stop_flag;
             solver.setOptions(opts);
             solver.load(s.problem_);

@@ -1,7 +1,7 @@
 // Tests over the whole table of mipx-solve's options (src/cli/options/), in
 // process: each entry is parsed, holds what it was given, reaches its target and
 // is in the help. A new option needs a line here only where it has no setter or
-// shares its field (kWithoutSetter, kWithoutEffect, kShared).
+// shares its field (kWithoutSetter, kShared).
 //
 // Compiled out with the CLI, as test_cli.cpp is.
 
@@ -137,10 +137,6 @@ const std::set<std::string> kWithoutSetter = {
     "--write-solution",
 };
 
-/// The entries whose setter does nothing on a target: the MIP solver takes no
-/// GPU thresholds.
-const std::set<std::string> kWithoutEffect = {"mip --gpu-min-nnz"};
-
 /// The pairs that rightly write the same field: the second stands for a value of
 /// the first, or turns it on.
 const std::set<std::string> kShared = {
@@ -260,7 +256,7 @@ TEST_CASE("CLI options: every entry is parsed and reaches its target", "[cli]") 
         }
     }
     CHECK(without_setter == kWithoutSetter);
-    CHECK(without_effect == kWithoutEffect);
+    CHECK(without_effect == std::set<std::string>{});  // No option is silently ignored.
     CHECK(shared == kShared);
 }
 
@@ -314,6 +310,15 @@ TEST_CASE("CLI options: an entry that stands for another sets it", "[cli]") {
     CHECK(parsed({"--dual-option", "lu_update_limit=7", "--dual-option", "lu_update_limit=9"})
               ->dual_simplex.dual_option_assignments ==
           std::vector<std::string>{"lu_update_limit=7", "lu_update_limit=9"});
+}
+
+TEST_CASE("CLI options: a negative refinement count stays the solver's choice", "[cli]") {
+    mipx::BarrierOptions barrier;
+    barrier.newton_refine_steps = 7;
+    parsed({"--barrier-newton-refine", "-5"})->applyTo(barrier);
+    CHECK(barrier.newton_refine_steps == mipx::BarrierOptions{}.newton_refine_steps);
+    parsed({"--barrier-newton-refine", "0"})->applyTo(barrier);
+    CHECK(barrier.newton_refine_steps == 0);
 }
 
 TEST_CASE("CLI options: a line that cannot be used is refused", "[cli]") {

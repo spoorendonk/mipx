@@ -257,7 +257,7 @@ $$ \tau_j = \frac{\eta}{\omega \lVert A_{\cdot j} \rVert_2}, \qquad \sigma_i = \
 | `--gpu-min-rows` | 512 | rows |
 | `--gpu-min-nnz` | 10000 | nonzeros |
 
-PDLP uses the GPU only on an LP that reaches both limits; on a MIP they keep their defaults. Of the `--pdlp-` options, none acts on a MIP.
+PDLP uses the GPU only on an LP that reaches both limits, a MIP's root LP too. Of the `--pdlp-` options, none acts on a MIP.
 
 ## Cutting planes
 

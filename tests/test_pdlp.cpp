@@ -24,6 +24,12 @@
 #include <random>
 #include <utility>
 
+namespace mipx::test {
+struct MipSolverRootPdlpAccess {
+    static PdlpOptions options(const MipSolver& solver) { return solver.rootPdlpOptions(); }
+};
+}  // namespace mipx::test
+
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
 
@@ -605,6 +611,19 @@ TEST_CASE("PDLP root policy: MIP objective matches dual root policy", "[pdlp][mi
     CHECK(pdlp_result.work_units > 0.0);
     // In the dual simplex's unit, not operations, which the cut budget would not hold.
     CHECK(pdlp_result.work_units < 1.0);
+}
+
+TEST_CASE("PDLP root policy: the root's PDLP takes the solver's GPU settings", "[pdlp][mip]") {
+    MipSolver solver;
+    CHECK(test::MipSolverRootPdlpAccess::options(solver).use_gpu);
+    solver.setPdlpGpuMinRows(7);
+    solver.setPdlpGpuMinNnz(11);
+    solver.setBarrierUseGpu(false);
+
+    const auto options = test::MipSolverRootPdlpAccess::options(solver);
+    CHECK(options.gpu_min_rows == 7);
+    CHECK(options.gpu_min_nnz == 11);
+    CHECK_FALSE(options.use_gpu);
 }
 
 TEST_CASE("Concurrent root policy: MIP objective matches dual root policy",

@@ -87,7 +87,7 @@ struct BarrierGroup : OptionGroup {
         *this,
         {"--barrier-newton-refine",
          "Refinement steps on the Newton system. Negative is the solver's choice"},
-        lenientInteger("N", 0, 100),
+        lenientInteger("N", -1, 100),
         &BarrierOptions::newton_refine_steps};
     Option<bool> barrier_crossover_pushes{
         *this,

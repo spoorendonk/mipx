@@ -41,16 +41,15 @@ struct PdlpGroup : OptionGroup {
                      &PdlpOptions::use_gpu,
                      &MipSolver::setBarrierUseGpu};
     Option<Int> gpu_min_rows{*this,
-                             {"--gpu-min-rows", "Rows from which PDLP uses the GPU on an LP"},
+                             {"--gpu-min-rows", "Rows from which PDLP uses the GPU"},
                              lenientInteger("N", 0),
-                             &PdlpOptions::gpu_min_rows};
+                             &PdlpOptions::gpu_min_rows,
+                             &MipSolver::setPdlpGpuMinRows};
     Option<Int> gpu_min_nnz{*this,
-                            {"--gpu-min-nnz", "Nonzeros from which PDLP uses the GPU on an LP"},
+                            {"--gpu-min-nnz", "Nonzeros from which PDLP uses the GPU"},
                             lenientInteger("N", 0),
                             &PdlpOptions::gpu_min_nnz,
-                            [this](MipSolver& solver, Int nonzeros) {
-                                solver.setBarrierGpuThresholds(*gpu_min_rows, nonzeros);
-                            }};
+                            &MipSolver::setPdlpGpuMinNnz};
 
 private:
     static Reader<Real> fraction() {

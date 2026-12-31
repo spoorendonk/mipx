@@ -620,9 +620,8 @@ PDLP and the GPU:
                                           (default off)
   --[no-]gpu                              Let the barrier and PDLP use a GPU, where the build has
                                           one (default on)
-  --gpu-min-rows N                        Rows from which PDLP uses the GPU on an LP (default 512)
-  --gpu-min-nnz N                         Nonzeros from which PDLP uses the GPU on an LP (default
-                                          10000)
+  --gpu-min-rows N                        Rows from which PDLP uses the GPU (default 512)
+  --gpu-min-nnz N                         Nonzeros from which PDLP uses the GPU (default 10000)
 
 Output for experiments:
   --log-incumbents                        Log each new incumbent (default off)

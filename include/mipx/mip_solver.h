@@ -52,9 +52,11 @@ struct MipSolverRestartAccess;
 struct MipSolverLoadedJumpAccess;
 struct MipSolverCutoffProbingAccess;
 struct MipSolverConflictAccess;
+struct MipSolverRootPdlpAccess;
 }  // namespace test
 
 // The statistics are in mipx/mip_stats.h: include it to read them.
+struct PdlpOptions;
 struct Sos2PropagationStats;
 struct MipLpStats;
 struct SerialBranchEvent;
@@ -433,9 +435,10 @@ public:
         // Off the GPU, the CPU default's sparse normal equations (#295).
         barrier_algorithm_ = use_gpu ? BarrierAlgorithm::Auto : BarrierAlgorithm::CpuSparseCholesky;
     }
-    void setBarrierGpuThresholds(Int, Int) {
-        // Legacy — thresholds now controlled via BarrierAlgorithm dispatch.
-    }
+    /// Rows and nonzeros from which PDLP solves the root LP on the GPU, where it
+    /// may use one; PdlpOptions has the same defaults.
+    void setPdlpGpuMinRows(Int rows) { pdlp_gpu_min_rows_ = rows; }
+    void setPdlpGpuMinNnz(Int nonzeros) { pdlp_gpu_min_nnz_ = nonzeros; }
     /// How several threads share the search; deterministic by default.
     void setParallelMode(ParallelMode mode) { parallel_mode_ = mode; }
     [[nodiscard]] ParallelMode getParallelMode() const { return parallel_mode_; }
@@ -1351,6 +1354,7 @@ private:
     friend struct test::MipSolverLoadedJumpAccess;
     friend struct test::MipSolverCutoffProbingAccess;
     friend struct test::MipSolverConflictAccess;
+    friend struct test::MipSolverRootPdlpAccess;
 
     void refreshTreePresolveProfile();
     [[nodiscard]] MipTreePresolveStats treePresolveStatsSnapshot() const;
@@ -2208,6 +2212,11 @@ private:
     BarrierAlgorithm barrier_algorithm_ = BarrierAlgorithm::Auto;
     BarrierOrdering barrier_ordering_ = BarrierOrdering::Auto;
     BarrierDualize barrier_dualize_ = BarrierDualize::Off;
+    // PdlpOptions' defaults; test_cli_options.cpp compares them.
+    Int pdlp_gpu_min_rows_ = 512;
+    Int pdlp_gpu_min_nnz_ = 10000;
+    // Of the PDLP that solves the root LP, but for its limits.
+    [[nodiscard]] PdlpOptions rootPdlpOptions() const;
     ParallelMode parallel_mode_ = ParallelMode::Deterministic;
     bool persistent_tree_workers_ = false;
     bool deterministic_batch_branching_ = true;
