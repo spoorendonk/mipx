@@ -216,7 +216,7 @@ def test_a_tableau_row_for_a_cut_is_no_phase_of_either_solver() -> None:
         ("mipx::(anonymous namespace)::rowViolation(int)", "rowViolation"),
         ("HighsCDouble::operator<(HighsCDouble const&) const", "HighsCDouble::operator"),
         ("HighsCDouble::operator double() const", "HighsCDouble::operatordouble"),
-        ("_ZZN4mipx8SparseLU9detectBTFEiRKNS_12SparseMatrixEENK3$_0clEi", "SparseLU::detectBTF"),
+        ("_ZZN4mipx8SparseLU9factorizeEiRKNS_12SparseMatrixEENK3$_0clEi", "SparseLU::factorize"),
         ("main", "main"),
     ],
 )

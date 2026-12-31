@@ -46,14 +46,6 @@ class SparseLU {
 public:
     SparseLU() = default;
 
-    /// Minimum basis dimension at which BTF detection is attempted. Below this,
-    /// the matching + Tarjan SCC scan costs more than a single-block Markowitz
-    /// factorization saves.
-    static constexpr Index kBtfMinDim = 100;
-    /// detectBTF gives up when dim * (basis nonzeros) exceeds this: the
-    /// augmenting-path matching is O(V*E) worst case.
-    static constexpr long long kBtfMaxWork = 2000000LL;
-
     /// Minimum basis dimension at which supernode detection is attempted.
     static constexpr Index kSupernodeDetectMinDim = 64;
 
@@ -238,8 +230,7 @@ public:
     /// (and the dimension is at most 2048): right-looking LU with partial
     /// pivoting over the remaining block, sparser columns first. 0 (the
     /// default) keeps the sparse Markowitz steps to the end. A pivot-rule
-    /// change, so the factors differ (#551). Ignored under BTF block-wise
-    /// elimination.
+    /// change, so the factors differ (#551).
     void setDenseSwitchDensity(Real density) {
         dense_switch_density_ = std::clamp<Real>(density, 0.0, 1.0);
     }
@@ -257,9 +248,7 @@ public:
     /// column singleton's step leaves its row's other active entries in U, a
     /// row singleton's its column's in L: the rows of U, and with them the
     /// Forrest-Tomlin update's row etas, are shorter than the other way round,
-    /// on pds-100 1.8 entries per eta instead of 39. Off by default. Ignored
-    /// while BTF block-wise elimination confines the search (more than one
-    /// block).
+    /// on pds-100 1.8 entries per eta instead of 39. Off by default.
     void setSingletonPrepass(bool enable) { singleton_prepass_ = enable; }
     [[nodiscard]] bool singletonPrepass() const { return singleton_prepass_; }
     /// Eliminations the last factorization's singleton pre-pass took.
@@ -294,8 +283,7 @@ public:
     /// pivot sequence, the entry order in U and the FT updates' later
     /// choices can differ, while the kernel and the fill stay as they were
     /// up to a column count's ties among the peeled steps. Takes effect only
-    /// with the singleton pre-pass on, and without a BTF permutation (the
-    /// kernel-local space, #579). Off by default.
+    /// with the singleton pre-pass on. Off by default.
     void setLogicalFirst(bool enable) { logical_first_ = enable; }
     [[nodiscard]] bool logicalFirst() const { return logical_first_; }
     /// Unit-column steps the last factorization took first (setLogicalFirst).
@@ -328,33 +316,6 @@ public:
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
     [[nodiscard]] bool mixedPrecision() const { return mixed_precision_active_; }
     [[nodiscard]] bool mixedPrecisionEnabled() const { return mixed_precision_enabled_; }
-
-    /// Enable/disable BTF block-wise elimination: when on, the Markowitz pivot
-    /// search is confined to one BTF diagonal block at a time, so each block is
-    /// factorized independently.
-    ///
-    /// OFF BY DEFAULT, pending the benchmark in issue #179. Confinement makes
-    /// the factorization itself cheaper (the search only ever ranges over one
-    /// block) but gives up the global Markowitz freedom that keeps the
-    /// off-diagonal region sparse. Measured on the Netlib bases that reach
-    /// kBtfMinDim, it costs 0.7-14% more L+U nonzeros -- and L+U nonzeros are
-    /// the per-iteration FTRAN/BTRAN cost, paid thousands of times per LP,
-    /// against a one-off factorization gain. Turning it into a win needs the
-    /// off-diagonal blocks left unfactorized and handled by block forward/back
-    /// substitution in the solves, which is a change to the solve engine rather
-    /// than to pivot selection.
-    ///
-    /// With this off, factorize() behaves exactly as it did before block-wise
-    /// elimination existed: BTF is still detected and still used to relabel
-    /// rows/columns, only the pivot confinement is skipped.
-    void setBtfBlockElimination(bool enable) { btf_block_elimination_ = enable; }
-    [[nodiscard]] bool btfBlockElimination() const { return btf_block_elimination_; }
-
-    /// Number of BTF diagonal blocks the last factorization was *confined to*.
-    /// 1 means no confinement happened -- block-wise elimination is disabled,
-    /// the basis was below kBtfMinDim, or no usable block structure was found --
-    /// and a single global Markowitz pass was used.
-    [[nodiscard]] Index numBtfBlocks() const { return num_btf_blocks_; }
 
     /// Number of dense L panels (supernodes of width >= kSupernodeMinWidth)
     /// built by the last factorization.
@@ -431,7 +392,6 @@ public:
     struct FactorProfile {
         Int factorizations = 0;
         double setup_seconds = 0.0;  ///< CSC, update data and scratch reset
-        double btf_seconds = 0.0;    ///< detectBTF
         /// Active submatrix, counts, buckets, pre-pass copy, and
         /// setLogicalFirst's unit pass, whose steps count as column singletons.
         double build_seconds = 0.0;
@@ -587,14 +547,6 @@ private:
     void ftranMixed(std::span<Real> rhs) const;
     void btranMixed(std::span<Real> rhs) const;
 
-    /// BTF detection: find block upper-triangular form via maximum matching
-    /// and Tarjan's SCC algorithm. Returns the number of blocks found.
-    /// Populates btf_row_perm and btf_col_perm with the BTF ordering, and
-    /// btf_block_start with the block boundaries.
-    static Index detectBTF(Index dim, const SparseMatrix& matrix, std::span<const Index> basis_cols,
-                           std::vector<Index>& btf_row_perm, std::vector<Index>& btf_col_perm,
-                           std::vector<Index>& btf_block_start, const Deadline& deadline);
-
     // --- FP32 mixed-precision solve helpers ---
 
     /// Apply L eta vectors forward in FP32.
@@ -645,18 +597,13 @@ private:
     /// comes in as the packed starts (size dim+1) and leaves as the rows'
     /// places. Returns false if the deadline passes.
     ///
-    /// packed holds internal columns c, and each becomes
-    /// col_perm_inv_[col_to_orig[c]] (col_to_orig null: the identity).
-    /// The first steps' rows may come from `unit_cols`, which needs a null
-    /// col_to_orig: u_start_ counts its entries, packed does not hold them.
+    /// packed holds basis columns c, and each becomes col_perm_inv_[c].
+    /// The first steps' rows may come from `unit_cols`: u_start_ counts its
+    /// entries, packed does not hold them.
     /// packed is left with unspecified contents.
-    bool finishUStorage(const Deadline& deadline, PackedURows& packed, const Index* col_to_orig,
-                        const UColSource* unit_cols);
+    bool finishUStorage(const Deadline& deadline, PackedURows& packed, const UColSource* unit_cols);
 
     Index dim_ = 0;
-    // Number of BTF diagonal blocks the last factorization was confined to
-    // (1 = no usable block structure, i.e. one global Markowitz pass).
-    Index num_btf_blocks_ = 1;
 
     // Permutations: row_perm_[k] = original row for elimination step k.
     std::vector<Index> row_perm_;
@@ -699,8 +646,6 @@ private:
     };
     std::vector<Supernode> supernodes_;
     bool supernodal_enabled_ = true;
-    // BTF block-wise elimination: off by default, see setBtfBlockElimination().
-    bool btf_block_elimination_ = false;
     bool low_fill_pivot_search_ = false;
     Real dense_switch_density_ = 0.0;
     bool singleton_prepass_ = false;

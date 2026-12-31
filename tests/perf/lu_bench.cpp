@@ -350,7 +350,6 @@ int main(int argc, char** argv) {
     row.add("dim", static_cast<long long>(basis_cols.size()));
     row.add("basic_logicals", static_cast<long long>(logicals));
     row.addReal("setup_seconds", p.setup_seconds * per);
-    row.addReal("btf_seconds", p.btf_seconds * per);
     row.addReal("build_seconds", p.build_seconds * per);
     row.addReal("col_singleton_seconds", p.col_singleton_seconds * per);
     row.addReal("row_singleton_seconds", p.row_singleton_seconds * per);
