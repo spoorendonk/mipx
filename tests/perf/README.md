@@ -774,8 +774,9 @@ python3 tests/perf/run_mip_profile.py --report results   # the tables again, no 
 ```
 
 Build mipx from the checkout that reports: the simplex phases come from the
-`lapWork` marks in its `src/lp/dual_simplex.cpp`, by line number. The run
-records digests of that file and of the solvers in `results/sources.json`, and
+`lapWork` marks in its `src/lp/dual_simplex.cpp` and `dual_simplex_pass.cpp`, by
+line number. The run records digests of these and of the solvers in
+`results/sources.json`, and
 the report refuses a profile if one has changed since. The report goes to
 stdout and `results/profile.md`. Reading it:
 
@@ -834,7 +835,7 @@ shared with other work (2026-12-19, GCC 15.2, one thread, no GPU):
 | Panel, geomean over those | 0.995 | - | - |
 | Panel, geomean over all 20, unequal searches | - | 1.018 | 0.992 |
 | Full build, 8 jobs (default: 34 s) | 33 s | 34 s | 33 s |
-| One-file rebuild, `dual_simplex.cpp` (default: 10 s) | 13 s | 9 s | 12 s |
+| One-file rebuild, `dual_simplex.cpp` before its split (default: 10 s) | 13 s | 9 s | 12 s |
 | `mipx-solve` (default: 5.3 MB) | 4.5 MB | 5.0 MB | 4.5 MB |
 
 The full build is the optimized one alone; the whole recipe took 79 s. Clang

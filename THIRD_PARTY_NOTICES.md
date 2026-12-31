@@ -26,7 +26,7 @@ Translated in mipx:
   `HPresolve::detectDominatedCol()` (HiGHS 1.16:
   `highs/presolve/HPresolveDualFixing.cpp`,
   `highs/presolve/HPresolveAggregator.cpp`, `highs/presolve/HPresolve.cpp`).
-- `src/lp/dual_simplex.cpp`, in part: the dual ratio test of `HEkkDualRow`
+- `src/lp/dual_simplex_pass.cpp`, in part: the dual ratio test of `HEkkDualRow`
   and the cost perturbation of `HEkk::initialiseCost()`, with the deviations
   the file's head names (first translated from an unrecorded version,
   following HiGHS 1.16:

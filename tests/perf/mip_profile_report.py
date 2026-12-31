@@ -8,7 +8,7 @@ Two splits of the same samples:
 - Kernels wherever they run: the dual simplex's phases in all its solves, the
   triangular solves, memory management.
 
-mipx's simplex phases are those of its actual-work clock: dual_simplex.cpp marks
+mipx's simplex phases are those of its actual-work clock: the SIMPLEX files mark
 the end of a phase with lapWork(phase), so a line belongs to the first mark
 after it. This reads the checkout's source, which must be the one profiled.
 
@@ -33,7 +33,7 @@ from run_highs_panel import digest
 
 REPO = Path(__file__).resolve().parents[2]
 SOURCES = ("mipx-solve", "libhighs", "highs")
-SIMPLEX = "src/lp/dual_simplex.cpp"
+SIMPLEX = ("src/lp/dual_simplex.cpp", "src/lp/dual_simplex_pass.cpp")
 
 STAGES = (
     "presolve",
@@ -173,7 +173,7 @@ KERNELS = ("triangular solves", "allocation", "memory copy and fill")
 
 
 class LapLines:
-    """The simplex phase of each line of dual_simplex.cpp, from its lapWork marks."""
+    """The simplex phase of each line of one source file, from its lapWork marks."""
 
     _LAP = re.compile(r"\blapWork\(ActualWorkStats::(\w+)\)")
     _LAMBDA = re.compile(r"^( +)(?:const )?auto&? \w+ = \[.*\{$")
@@ -206,6 +206,11 @@ class LapLines:
             return None
         end = min(inside, key=lambda block: block[1] - block[0])[1]
         return next((name for at, name in self.laps if line <= at <= end), None)
+
+
+def simplex_laps() -> dict[str, LapLines]:
+    """The marks of the checkout's simplex files, by file name."""
+    return {Path(name).name: LapLines((REPO / name).read_text()) for name in SIMPLEX}
 
 
 def mip_frames(arm: str, stack: list[Frame]) -> tuple[list[Frame], int]:
@@ -248,7 +253,7 @@ def highs_phase(stack: list[Frame]) -> str:
     return "other LP"
 
 
-def lp_phase(arm: str, stack: list[Frame], laps: LapLines) -> str | None:
+def lp_phase(arm: str, stack: list[Frame], laps: dict[str, LapLines]) -> str | None:
     """The simplex phase of a sample, or None outside the simplex solver."""
     if not any(LP[arm].search(frame.name) for frame in stack):
         return None
@@ -259,7 +264,7 @@ def lp_phase(arm: str, stack: list[Frame], laps: LapLines) -> str | None:
     if any(MIPX_SET_UP.search(frame.name) for frame in stack):
         return "set-up"
     for frame in stack:
-        if frame.file == "dual_simplex.cpp" and (phase := laps.phase(frame.line)):
+        if (marks := laps.get(frame.file)) and (phase := marks.phase(frame.line)):
             return LAP_PHASE[phase]
     return "other LP"
 
@@ -332,7 +337,7 @@ def kernels(stack: list[Frame], in_lp: bool) -> list[str]:
     return found
 
 
-def split(arm: str, prefix: Path, symbols: Symbols, laps: LapLines) -> Split:
+def split(arm: str, prefix: Path, symbols: Symbols, laps: dict[str, LapLines]) -> Split:
     profile = read_profile(prefix)
     found = stacks(profile, symbols)
     result = Split(len(found), sum(sample.cycles for sample in profile.samples))
@@ -499,7 +504,7 @@ def check_sources(out: Path) -> None:
 
 def write_report(out: Path) -> str:
     check_sources(out)
-    laps = LapLines((REPO / SIMPLEX).read_text())
+    laps = simplex_laps()
     symbols = Symbols(SOURCES)
     cells: dict[str, dict[str, Split]] = {}
     walls: dict[str, dict[str, float]] = {}

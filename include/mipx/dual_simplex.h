@@ -1456,6 +1456,9 @@ private:
     // units with the current row_scale_/col_scale_.
     void convertValues(bool to_model);
     void rescaleKeepingBasis();
+    // One run from the current basis to a verdict; Pass holds its state
+    // (src/lp/dual_simplex_pass.h).
+    struct Pass;
     LpResult solveFromCurrentBasis(const Deadline& deadline);
     // Verify warm verdicts before accepting them. On a scaled model a refuted
     // Optimal gets the unscaled clean-up from its basis before the cold retry.

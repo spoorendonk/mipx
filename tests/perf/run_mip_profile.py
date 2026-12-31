@@ -77,7 +77,7 @@ def run(args: argparse.Namespace) -> Path:
     def env(folder: Path, arm: str) -> dict[str, str]:
         return {"DYLD_INSERT_LIBRARIES": str(sampler), "MIPX_PROFILE": str(folder / arm)}
 
-    sources = {SIMPLEX: panel.digest(REPO / SIMPLEX)}
+    sources = {name: panel.digest(REPO / name) for name in SIMPLEX}
     try:
         return panel.run(args, env)
     finally:  # an interrupted run has cells to report too

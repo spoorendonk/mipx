@@ -40,6 +40,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 }
 """
 
+LAPS = {"dual_simplex.cpp": report.LapLines(SIMPLEX)}
+
 MIPX_MIP = "mipx::MipSolver::solveMinimizationOnce(mipx::Deadline const&)"
 MIPX_NODE = "mipx::MipSolver::processNode(mipx::Node&)"
 MIPX_LP = "mipx::DualSimplexSolver::solve(mipx::Deadline const&)"
@@ -121,9 +123,9 @@ def test_a_line_has_the_phase_of_the_next_mark_in_its_block(line: int, phase: st
 
 
 def test_every_mark_in_the_solver_has_a_phase() -> None:
-    laps = report.LapLines((report.REPO / "src/lp/dual_simplex.cpp").read_text())
-    assert len(laps.laps) > 20
-    assert {name for _, name in laps.laps} <= set(report.LAP_PHASE)
+    marks = [name for file in report.simplex_laps().values() for _, name in file.laps]
+    assert len(marks) > 20
+    assert set(marks) <= set(report.LAP_PHASE)
     assert set(report.LAP_PHASE.values()) <= set(report.PHASES)
 
 
@@ -158,7 +160,7 @@ def test_sub_mips_are_told_from_restarts_and_lambdas() -> None:
 
 
 def test_lp_phase_of_each_solver() -> None:
-    laps = report.LapLines(SIMPLEX)
+    laps = LAPS
 
     def mipx(*frames: Frame) -> str | None:
         return report.lp_phase("mipx", list(frames), laps)
@@ -195,12 +197,12 @@ def test_lp_phase_of_each_solver() -> None:
     ],
 )
 def test_lp_phase_of_highs(frames: tuple[str, ...], expected: str) -> None:
-    laps = report.LapLines(SIMPLEX)
+    laps = LAPS
     assert report.lp_phase("highs", stack(HIGHS_LP, "HEkk::solve(bool)", *frames), laps) == expected
 
 
 def test_a_tableau_row_for_a_cut_is_no_phase_of_either_solver() -> None:
-    laps = report.LapLines(SIMPLEX)
+    laps = LAPS
     highs = stack("HighsTableauSeparator::separateLpSolution()", "HSimplexNla::btran(HVector&)")
     assert report.lp_phase("highs", highs, laps) == "other LP"
     mipx = stack("mipx::GomorySeparator::separate()", "mipx::SparseLU::btran(int)")
@@ -284,7 +286,7 @@ def write_results(out: Path, cells: dict[str, list[int]]) -> None:
         (out / cell).mkdir()
         for arm in ARMS:
             write_run(out / cell / arm, SYSTEM, cycles, 0.5)
-    sources = {report.SIMPLEX: panel.digest(report.REPO / report.SIMPLEX)}
+    sources = {name: panel.digest(report.REPO / name) for name in report.SIMPLEX}
     runner.record_sources(out, sources, time.time())
 
 
@@ -302,7 +304,7 @@ def test_split_weights_a_sample_by_its_cycles(tmp_path: Path) -> None:
         (SOLVER, 0x20F): node,
     }
     symbols = Symbols(("mipx-solve",), known)
-    solve = report.split("mipx", tmp_path / "mipx", symbols, report.LapLines(SIMPLEX))
+    solve = report.split("mipx", tmp_path / "mipx", symbols, LAPS)
     assert (solve.samples, solve.all_cycles) == (4, 1200)
     assert solve.stages == {"node LP": 900, "nodes": 300}
     assert solve.kernels == {"triangular solves": 900}

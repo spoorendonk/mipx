@@ -7,6 +7,7 @@ add_library(mipx STATIC
     lp/lu.cpp
     lp/rank_revealing_lu.cpp
     lp/dual_simplex.cpp
+    lp/dual_simplex_pass.cpp
     lp/dual_simplex_option_names.cpp
     lp/basis_store.cpp
     lp/triangular_crash.cpp
