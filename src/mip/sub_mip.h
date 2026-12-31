@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace mipx {
 
@@ -106,6 +107,17 @@ inline constexpr Int kSubMipRinsNodeSpacing = 100;
 [[nodiscard]] constexpr Int subMipRinsSpacing(Int failures) {
     return kSubMipRinsNodeSpacing << std::min<Int>(failures, 20);
 }
+
+/// Add one run's counts to the total; the fixing rate is the last run's.
+void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& run);
+
+/// Up to `count` integer columns open in `domain`, the nearest to a drawn one: a
+/// breadth-first search from it over the rows of `problem`, through open columns
+/// of any type, a column's neighbours in a drawn order. Where nothing more is
+/// linked it goes on from another. `salt` decides the draws.
+[[nodiscard]] std::vector<Index> linkedIntegerColumns(const LpProblem& problem,
+                                                      const DomainPropagator& domain, Index count,
+                                                      std::uint64_t salt);
 
 /// Whether another heuristic may start: below 80% of the iterations in a
 /// sub-MIP; else below 5% and 10000 as the tree starts. Later on, below 5% of

@@ -71,7 +71,10 @@ Opt-in, and without effect on several threads unless the entry says otherwise:
   `--directional-inference`, `--inference-branch-coverage`, `--branch-cutoff-stats`,
   `--branch-subtree-history` and `--branch-dual-degeneracy` only report;
 - `--tree-cuts` tightens bounds, and needs `--parallel-tree-cuts`, or
-  `--tree-cut-propagation` in the deterministic mode.
+  `--tree-cut-propagation` in the deterministic mode;
+- `--submip-rows` finds points, by sub-MIPs from the incumbent as RINS's. As those,
+  it runs in the serial tree only: the workers have no turn in which one of them
+  solves a sub-MIP, and no shared count of the iterations that limit them.
 
 A sub-MIP always runs on one thread, so it has all of these that its own defaults
 turn on.

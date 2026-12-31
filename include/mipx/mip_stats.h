@@ -636,6 +636,7 @@ struct MipSolverStats {
     MipRootSubMipStats submip_rins;
     MipRootSubMipStats last_submip_rins;
     TreeHeuristicEffort submip_rins_effort;
+    MipRootSubMipStats submip_rows;
     MipRootLpLookaheadStats root_lp_lookahead;
     MipCliqueStats clique;
 };

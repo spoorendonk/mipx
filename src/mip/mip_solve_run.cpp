@@ -442,6 +442,7 @@ void MipSolver::SolveRun::reset() {
     s.submip_rens_stats_ = {};
     s.submip_rins_stats_ = {};
     s.submip_rins_effort_ = {};
+    s.submip_rows_stats_ = {};
     s.conflict_watches_.reset();
     for (auto& clause : s.conflict_pool_) {
         s.recycleConflictClause(std::move(clause));

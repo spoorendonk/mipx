@@ -167,6 +167,13 @@ struct HeuristicOptions : OptionGroup {
         {"--[no-]submip-rins-iteration-limit", "End a RINS sub-MIP once it has used up that limit"},
         &MipSolver::getSubMipRinsIterationLimit,
         &MipSolver::setSubMipRinsIterationLimit};
+    Option<bool> submip_rows{
+        *this,
+        {"--[no-]submip-rows",
+         "Sub-MIPs at the nodes of a tree on one thread that free integer columns linked by rows "
+         "and fix the others at the incumbent. Off with --no-root-submip"},
+        &MipSolver::getSubMipRowsEnabled,
+        &MipSolver::setSubMipRowsEnabled};
     Option<Int> submip_stall_nodes{
         *this,
         {"--submip-stall-nodes",

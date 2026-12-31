@@ -52,6 +52,7 @@ MipSolver::MipSolver()
       submip_rins_stats_(stats_->submip_rins),
       last_submip_rins_stats_(stats_->last_submip_rins),
       submip_rins_effort_(stats_->submip_rins_effort),
+      submip_rows_stats_(stats_->submip_rows),
       root_lp_lookahead_stats_(stats_->root_lp_lookahead),
       clique_stats_(stats_->clique) {
     // Measured together, on whole solves only (#915): loadSubMip() undoes both,
