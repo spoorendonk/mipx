@@ -222,10 +222,17 @@ add_subdirectory(src)
 # --- CLI executable ---
 
 if(MIPX_BUILD_CLI)
-    add_executable(mipx-solve src/cli/main.cpp src/cli/help.cpp)
-    set_source_files_properties(src/cli/main.cpp PROPERTIES
+    # The table of the options, for mipx-solve and for its test.
+    add_library(mipx-cli-options STATIC src/cli/help.cpp src/cli/option.cpp src/cli/options.cpp)
+    target_include_directories(mipx-cli-options PUBLIC ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(mipx-cli-options PUBLIC mipx)
+    mipx_set_compiler_flags(mipx-cli-options)
+
+    add_executable(mipx-solve src/cli/main.cpp src/cli/solve_lp.cpp src/cli/solve_mip.cpp
+        src/cli/write_solution.cpp)
+    set_source_files_properties(src/cli/main.cpp src/cli/solve_lp.cpp PROPERTIES
         COMPILE_DEFINITIONS "MIPX_VERSION=\"${PROJECT_VERSION}\"")
-    target_link_libraries(mipx-solve PRIVATE mipx)
+    target_link_libraries(mipx-solve PRIVATE mipx-cli-options)
     mipx_set_compiler_flags(mipx-solve)
 
     # Replays LP sequences in the "lpseq 1" format (#267).
