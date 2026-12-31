@@ -58,6 +58,7 @@ add_library(mipx STATIC
     mip/orbital_fixing.cpp
     mip/orbital_fixing_propagator.cpp
     mip/orbitopal_fixing_propagator.cpp
+    mip/symmetry_fixing.cpp
     mip/schreier_sims.cpp
     mip/symbreak.cpp
     mip/symmetry_detection.cpp

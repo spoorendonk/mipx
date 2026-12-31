@@ -497,6 +497,11 @@ struct MipSymmetryStats {
     std::int64_t orbitopal_fixing_nodes = 0;
     std::int64_t orbitopal_fixing_columns = 0;
     std::int64_t orbitopal_fixing_cutoffs = 0;
+    /// Fixing by symmetry before the root LP (setSymmetryFixing): the
+    /// detections that found an orbit and the integer columns it fixed, as
+    /// all of these for the run after the last root restart.
+    Int symmetry_fixing_rounds = 0;
+    Index symmetry_fixing_columns = 0;
 };
 
 struct MipExactRefinementStats {
@@ -1306,6 +1311,12 @@ public:
     /// setSymmetryEnabled(), which it turns off. Off by default.
     void setOrbitopalFixing(bool enabled) { orbitopal_fixing_enabled_ = enabled; }
     [[nodiscard]] bool getOrbitopalFixing() const { return orbitopal_fixing_enabled_; }
+    /// Fix integer columns of the presolved model by its symmetry before the
+    /// root LP (fixBySymmetry()). It adds no rows, and the symmetry handling
+    /// above, if on, uses the symmetry the fixed model has left. Off by
+    /// default.
+    void setSymmetryFixing(bool enabled) { symmetry_fixing_enabled_ = enabled; }
+    [[nodiscard]] bool getSymmetryFixing() const { return symmetry_fixing_enabled_; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
         exact_refinement_rational_check_ = enabled;
@@ -3070,6 +3081,7 @@ private:
     SymmetryManager symmetry_manager_;
     bool symmetry_enabled_ = true;
     bool symmetry_detection_report_ = false;
+    bool symmetry_fixing_enabled_ = false;
     bool orbital_fixing_enabled_ = false;
     /// Loaded by solve() when orbital fixing is on and detection finds
     /// generators; read-only in the tree.

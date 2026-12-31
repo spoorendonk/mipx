@@ -968,6 +968,10 @@ int Cli::run(int argc, char* argv[]) {
             orbitopal_fixing = true;
         } else if (arg == "--no-orbitopal-fixing") {
             orbitopal_fixing = false;
+        } else if (arg == "--symmetry-fixing") {
+            symmetry_fixing = true;
+        } else if (arg == "--no-symmetry-fixing") {
+            symmetry_fixing = false;
         } else if (arg == "--exact-refine-off") {
             exact_refine_mode = mipx::ExactRefinementMode::Off;
         } else if (arg == "--exact-refine-auto") {
@@ -1877,6 +1881,7 @@ int Cli::run(int argc, char* argv[]) {
             solver.setSymmetryDetectionReport(symmetry_detect);
             solver.setOrbitalFixing(orbital_fixing);
             solver.setOrbitopalFixing(orbitopal_fixing);
+            solver.setSymmetryFixing(symmetry_fixing);
             solver.setExactRefinementMode(exact_refine_mode);
             solver.setExactRefinementRationalCheck(exact_rational_check);
             solver.setExactRefinementWarningTolerance(exact_warning_tol);
