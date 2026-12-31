@@ -1759,6 +1759,166 @@ TEST_CASE("Probing every unreliable column goes past the default budget and shor
     CHECK(telemetry.strong_branch_probes == ReliabilityBranching::kEveryProbeBudget);
 }
 
+TEST_CASE("Probing the rivals goes by the spread of the gains", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced,
+                               BranchScoreMode::Product, BranchScoreMode::Hybrid);
+    const bool deferred = GENERATE(false, true);
+    CAPTURE(static_cast<int>(mode), deferred);
+    const std::vector<Real> primals = {0.5, 0.5};
+    // The probes of a selection on these costs, the same on both sides.
+    const auto probes = [&](const std::vector<Real>& first, const std::vector<Real>& second,
+                            Int threshold, bool budget = true, std::int64_t spent = 0) {
+        ReliabilityBranching branching;
+        branching.reset(2);
+        branching.setScoreMode(mode);
+        branching.setReliabilityThreshold(threshold);
+        branching.setStrongBranchLpBudgetEnabled(budget);
+        branching.setProbeRivals(true);
+        branching.setSpentLpIterations(0, spent);
+        for (const bool up : {false, true}) {
+            for (const Real cost : first) {
+                branching.updatePseudoCost(0, up, cost);
+            }
+            for (const Real cost : second) {
+                branching.updatePseudoCost(1, up, cost);
+            }
+        }
+        ScriptedBranchProbes solver(std::vector<LpResult>(4, {Status::Optimal, 6.0}));
+        solver.load(lp);
+        BranchingTelemetry telemetry;
+        std::vector<StrongBranchPseudocostSample> samples;
+        const auto selection =
+            deferred ? branching.selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper,
+                                                0.0, 8, telemetry, samples)
+                     : branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false,
+                                        telemetry);
+        CHECK(selection.variable >= 0);
+        return telemetry.strong_branch_probes;
+    };
+    const std::vector<Real> steady = {10.0, 10.0, 10.0, 10.0};
+    const std::vector<Real> spread = {2.0, 18.0, 2.0, 18.0};
+    const std::vector<Real> low = {5.0, 5.0, 5.0, 5.0};
+    // Beaten for sure, column 1 leaves column 0 alone, at any count.
+    CHECK(probes(steady, low, 8) == 0);
+    // The same means are too close with this spread, and with equal gains.
+    CHECK(probes(spread, low, 2) == 4);
+    CHECK(probes(steady, steady, 2) == 4);
+    // One sample has no spread, so the count decides.
+    CHECK(probes(steady, {5.0}, 1) == 0);
+    CHECK(probes(steady, {5.0}, 2) == 4);
+    // So it does when the best column has no sample: it alone is probed.
+    CHECK(probes({}, {0.1, 0.1, 0.1, 0.1}, 4) == 2);
+    // Without the LP budget the count decides, and over it nothing is probed.
+    CHECK(probes(spread, low, 2, false) == 0);
+    CHECK(probes(spread, low, 2, true, 25'001) == 0);
+    // T is 1.42 and 1.46, about the quantile of 1.440 at 6 degrees of freedom.
+    CHECK(probes({6.0, 14.0, 6.0, 14.0}, std::vector<Real>(4, 6.72), 2) == 4);
+    CHECK(probes({6.0, 14.0, 6.0, 14.0}, std::vector<Real>(4, 6.62), 2) == 0);
+}
+
+TEST_CASE("Probing the rivals tests the gains of each side", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    // The samples of column 1, by side, and its LP value.
+    const auto probes = [&](const std::vector<Real>& down, const std::vector<Real>& up,
+                            Real value) {
+        ReliabilityBranching branching;
+        branching.reset(2);
+        branching.setScoreMode(BranchScoreMode::Hybrid);
+        branching.setStrongBranchLpBudgetEnabled(true);
+        branching.setProbeRivals(true);
+        for (std::size_t i = 0; i < 4; ++i) {
+            branching.updatePseudoCost(0, false, 10.0);
+            branching.updatePseudoCost(0, true, 10.0);
+            branching.updatePseudoCost(1, false, down[i]);
+            branching.updatePseudoCost(1, true, up[i]);
+        }
+        ScriptedBranchProbes solver(std::vector<LpResult>(4, {Status::Optimal, 6.0}));
+        solver.load(lp);
+        BranchingTelemetry telemetry;
+        const std::vector<Real> primals = {0.5, value};
+        CHECK(
+            branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry)
+                .variable >= 0);
+        return telemetry.strong_branch_probes;
+    };
+    const std::vector<Real> even(4, 9.0);
+    const std::vector<Real> spread = {1.0, 17.0, 1.0, 17.0};
+    // Beaten for sure on one side is beaten.
+    CHECK(probes(spread, spread, 0.5) == 4);
+    CHECK(probes(spread, even, 0.5) == 0);
+    CHECK(probes(even, spread, 0.5) == 0);
+    // At 0.8 costs of 6.25 down and 25 up are gains of 5 a side, as column 0's.
+    CHECK(probes(std::vector<Real>(4, 6.25), std::vector<Real>(4, 25.0), 0.8) == 4);
+    CHECK(probes(std::vector<Real>(4, 25.0), std::vector<Real>(4, 6.25), 0.8) == 0);
+}
+
+TEST_CASE("Probing the rivals ends where probes stop at the iteration limit", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    // The other modes take a cost sample from such a probe.
+    const auto mode = GENERATE(BranchScoreMode::Product, BranchScoreMode::Hybrid);
+    CAPTURE(static_cast<int>(mode));
+    ReliabilityBranching branching;
+    branching.reset(2);
+    branching.setScoreMode(mode);
+    branching.setReliabilityThreshold(2);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setProbeRivals(true);
+    for (const Real cost : {2.0, 18.0}) {
+        for (const bool up : {false, true}) {
+            branching.updatePseudoCost(0, up, cost);
+            branching.updatePseudoCost(1, up, cost);
+        }
+    }
+    const std::vector<Real> primals = {0.5, 0.5};
+    const auto probes = [&] {
+        ScriptedBranchProbes solver(std::vector<LpResult>(4, {Status::IterLimit, 8.0}));
+        solver.load(lp);
+        BranchingTelemetry telemetry;
+        branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry);
+        return telemetry.strong_branch_probes;
+    };
+    CHECK(probes() == 4);
+    CHECK(probes() == 4);
+    CHECK(probes() == 0);
+    CHECK(branching.upReliability(0) == 2);
+}
+
+TEST_CASE("Without probes the rivals leave the choice to the counts", "[branching]") {
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.obj.assign(3, 0.0);
+    lp.col_lower.assign(3, 0.0);
+    lp.col_upper.assign(3, 1.0);
+    lp.col_type.assign(3, VarType::Binary);
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    lp.matrix = SparseMatrix(1, 3, std::vector<Triplet>{{0, 0, 1.0}});
+    ReliabilityBranching branching;
+    branching.reset(3);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    branching.setReliabilityThreshold(2);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setProbeRivals(true);
+    branching.setStrongBranchProbeBudget(0);
+    // Column 1 is a rival of column 0, and only column 2 is beaten.
+    const std::vector<std::vector<Real>> costs = {{6.0, 14.0}, {5.0, 13.0}, {0.5, 0.5}};
+    for (Index col = 0; col < 3; ++col) {
+        for (const Real cost : costs[static_cast<std::size_t>(col)]) {
+            branching.updatePseudoCost(col, false, cost);
+            branching.updatePseudoCost(col, true, cost);
+        }
+    }
+    ScriptedBranchProbes solver(std::vector<LpResult>{});
+    solver.load(lp);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5, 0.5};
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry)
+              .variable == 0);
+    CHECK(telemetry.strong_branch_probes == 0);
+}
+
 TEST_CASE("Look-ahead leaves a pair alone that a reliable column outscores", "[branching]") {
     // Column 0 probes at (4, 4) and column 2 at (0.25, 3), which the look-ahead
     // prefers. Column 1 is reliable at half of its cost a side, between or below.

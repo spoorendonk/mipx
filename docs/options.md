@@ -358,6 +358,8 @@ Branching (MIP):
                                           Needs --strong-branch-lp-budget (default on)
   --[no-]probe-every-unreliable           Below the root, probe every unreliable column (default
                                           off)
+  --[no-]probe-rivals                     Below the root, probe the columns whose past gains may
+                                          still beat the best one's (default off)
   --[no-]tighten-refuted-sides            When a probe refutes a side, tighten the bound and solve
                                           the node again (default off)
   --[no-]tree-pseudocosts                 Learn pseudocosts from solved child nodes (default on)

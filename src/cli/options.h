@@ -199,6 +199,7 @@ struct CliOptions {
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     std::optional<bool> probe_until_best_reliable;
     bool probe_every_unreliable = false;
+    bool probe_rivals = false;
     std::optional<int> strong_branch_reliability;
     bool tighten_refuted_sides = false;
     bool print_conflict_bench_stats = false;

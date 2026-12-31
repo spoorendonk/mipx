@@ -308,6 +308,17 @@ TEST_CASE("CLI: --probe-every-unreliable and --strong-branch-reliability add pro
     const auto refused = runSolver(solve + "--no-strong-branch-lp-budget --probe-every-unreliable");
     CHECK(refused.exit_code == 1);
     CHECK(refused.mentions("--probe-every-unreliable needs --strong-branch-lp-budget"));
+    for (const auto* threads : {"--threads 1 ", "--threads 2 "}) {
+        CAPTURE(threads);
+        const auto off = probes(runSolver(solve + threads));
+        CHECK(probes(runSolver(solve + threads + "--probe-rivals")) > off);
+        CHECK(probes(runSolver(solve + threads + "--probe-rivals --no-probe-rivals")) == off);
+    }
+    CHECK(probes(runSolver(solve + "--threads 2 --parallel-mode opportunistic --probe-rivals")) >
+          0);
+    const auto rivals = runSolver(solve + "--no-strong-branch-lp-budget --probe-rivals");
+    CHECK(rivals.exit_code == 1);
+    CHECK(rivals.mentions("--probe-rivals needs --strong-branch-lp-budget"));
     const auto zero = runSolver(solve + "--strong-branch-reliability 0");
     CHECK(zero.exit_code == 1);
     CHECK(zero.mentions("--strong-branch-reliability must be at least 1"));

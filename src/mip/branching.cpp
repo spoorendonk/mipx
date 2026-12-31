@@ -137,6 +137,103 @@ bool ReliabilityBranching::isReliable(Index var, Int needed) const {
            pc.down_count + down.probe_cutoffs + down.limited_probes >= needed;
 }
 
+bool ReliabilityBranching::isReliable(const Candidate& candidate, Int needed) const {
+    if (needed <= 0 || !candidate.rival) {
+        return isReliable(candidate.var, needed);
+    }
+    // Probes stopped at their iteration limit leave the test as it was, so
+    // they settle a column by their count.
+    const auto& [down, up] = histories_[candidate.var];
+    return !*candidate.rival || std::max(down.limited_probes, up.limited_probes) >= needed;
+}
+
+namespace {
+
+// The 90 % quantile of Student's t-distribution: exact for 1 and 2 degrees of
+// freedom, else its expansion about the normal quantile, right to 0.001.
+Real studentQuantile90(Int freedom) {
+    if (freedom <= 1) {
+        return 3.0776835;
+    }
+    if (freedom == 2) {
+        return 1.8856181;
+    }
+    constexpr Real z = 1.2815516;
+    constexpr Real z2 = z * z;
+    constexpr Real first = z * (z2 + 1.0) / 4.0;
+    constexpr Real second = z * ((5.0 * z2 + 16.0) * z2 + 3.0) / 96.0;
+    constexpr Real third = z * (((3.0 * z2 + 19.0) * z2 + 17.0) * z2 - 15.0) / 384.0;
+    const Real inverse = 1.0 / static_cast<Real>(freedom);
+    return z + inverse * (first + inverse * (second + inverse * third));
+}
+
+struct GainSamples {
+    Real mean;     // of the gains at the candidate's distance
+    Real squares;  // the sum of their squared deviations
+    Int count;
+};
+
+// The two-sample t-test: whether the mean gain of `other` is below that of
+// `best`, at an error of 10 %.
+bool surelyBelow(const GainSamples& best, const GainSamples& other) {
+    const Int freedom = best.count + other.count - 2;
+    const Real difference = best.mean - other.mean;
+    // Equal means can differ by rounding, which no spread would excuse.
+    if (best.count == 0 || other.count == 0 || freedom < 1 || !(difference > 1e-9 * best.mean)) {
+        return false;
+    }
+    // The paper prints T with the pooled variance itself below the difference.
+    // T has the t-distribution it names only with the root.
+    const Real deviation = std::sqrt((best.squares + other.squares) / static_cast<Real>(freedom));
+    const Real best_count = static_cast<Real>(best.count);
+    const Real other_count = static_cast<Real>(other.count);
+    return difference * std::sqrt(best_count * other_count / (best_count + other_count)) >=
+           studentQuantile90(freedom) * deviation;
+}
+
+}  // namespace
+
+bool ReliabilityBranching::mayBeat(const Candidate& best, const Candidate& other) const {
+    const auto gains = [&](const Candidate& c, bool up) {
+        const auto& pc = pseudocosts_[c.var];
+        const Real distance = up ? c.up_dist : c.down_dist;
+        return GainSamples{distance * (up ? pc.up : pc.down),
+                           distance * distance * (up ? pc.up_squares : pc.down_squares),
+                           up ? pc.up_count : pc.down_count};
+    };
+    return !surelyBelow(gains(best, false), gains(other, false)) &&
+           !surelyBelow(gains(best, true), gains(other, true));
+}
+
+void ReliabilityBranching::markRivals(std::span<Candidate> candidates, Int needed) const {
+    if (candidates.empty()) {
+        return;
+    }
+    auto* best = &candidates.front();
+    for (auto& c : candidates) {
+        if (c.winsHistoryTie(*best, false)) {
+            best = &c;
+        }
+    }
+    const auto samples = [&](const Candidate& c) {
+        return std::min(upReliability(c.var), downReliability(c.var));
+    };
+    const bool testable = samples(*best) >= 1;
+    bool alone = testable;
+    for (auto& c : candidates) {
+        c.rival.reset();
+        if (testable && samples(c) >= 2) {
+            c.rival = mayBeat(*best, c);
+        }
+        c.reliable = isReliable(c, needed);
+        alone = alone && (c.reliable || &c == best);
+    }
+    if (alone) {
+        best->rival = false;
+        best->reliable = true;
+    }
+}
+
 Real ReliabilityBranching::upPseudoCost(Index var) const {
     if (!inRange(var))
         return pseudocost_fallback_;
@@ -176,11 +273,15 @@ void ReliabilityBranching::updatePseudoCost(Index var, bool up_direction, Real g
     if (up_direction) {
         const Real weighted = pc.up * static_cast<Real>(pc.up_count);
         ++pc.up_count;
+        const Real deviation = gain_per_unit - pc.up;
         pc.up = (weighted + gain_per_unit) / static_cast<Real>(pc.up_count);
+        pc.up_squares += std::max(0.0, deviation * (gain_per_unit - pc.up));
     } else {
         const Real weighted = pc.down * static_cast<Real>(pc.down_count);
         ++pc.down_count;
+        const Real deviation = gain_per_unit - pc.down;
         pc.down = (weighted + gain_per_unit) / static_cast<Real>(pc.down_count);
+        pc.down_squares += std::max(0.0, deviation * (gain_per_unit - pc.down));
     }
     average_cost_.add(gain_per_unit);
 }
@@ -696,6 +797,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         *trace = {};
     }
     const bool every = probesEveryUnreliable() && !force_strong_branch;
+    const bool rivals = probesRivals() && !force_strong_branch && probe_budget >= 2;
     if (every && probe_budget >= 2) {
         probe_budget = std::max(probe_budget, kEveryProbeBudget);
     }
@@ -790,8 +892,13 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             return a.var < b.var;
         });
-        return std::span<const Candidate>(candidates)
-            .first(std::min(candidates.size(), static_cast<std::size_t>(max_candidates)));
+        const auto listed =
+            std::span(candidates)
+                .first(std::min(candidates.size(), static_cast<std::size_t>(max_candidates)));
+        if (rivals) {
+            markRivals(listed, needed_at_start);
+        }
+        return std::span<const Candidate>(listed);
     };
     auto shortlist = makeShortlist();
     const auto bestReliable = [&]() -> const Candidate* {
@@ -901,7 +1008,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                     c.reliable = false;
                     continue;
                 }
-                c.reliable = isReliable(c.var, needed);
+                c.reliable = isReliable(c, needed);
                 if (hybrid) {
                     // A side without a sample takes the average cost as it is now.
                     const Real down =
@@ -1116,11 +1223,14 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 probe.status == Status::Infeasible ||
                 ((probe.status == Status::Optimal || probe.status == Status::ObjectiveCutoff) &&
                  std::isfinite(probe.objective - node_objective));
-            if (observed && std::isfinite(sample.gain_per_unit) &&
+            // Without a count it would stay a rival at every node.
+            const bool limited = rivals && probe.status == Status::IterLimit;
+            if ((limited || (observed && std::isfinite(sample.gain_per_unit))) &&
                 !(replay && std::ranges::any_of(pending_samples, [&](const auto& previous) {
                       return previous.variable == c.var && previous.up_direction == up;
                   }))) {
-                pending_samples.push_back(sample);
+                pending_samples.push_back(
+                    limited ? StrongBranchPseudocostSample{c.var, up, 0.0, false, true} : sample);
             }
         };
 

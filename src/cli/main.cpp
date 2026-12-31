@@ -535,6 +535,10 @@ int Cli::run(int argc, char* argv[]) {
             probe_every_unreliable = true;
         } else if (arg == "--no-probe-every-unreliable") {
             probe_every_unreliable = false;
+        } else if (arg == "--probe-rivals") {
+            probe_rivals = true;
+        } else if (arg == "--no-probe-rivals") {
+            probe_rivals = false;
         } else if (arg == "--strong-branch-reliability" && i + 1 < argc) {
             strong_branch_reliability = std::atoi(argv[++i]);
             if (*strong_branch_reliability < 1) {
@@ -1381,8 +1385,9 @@ int Cli::run(int argc, char* argv[]) {
                      "Error: --probe-until-best-reliable needs --strong-branch-lp-budget\n");
         return 1;
     }
-    if (probe_every_unreliable && !strong_branch_lp_budget) {
-        std::fprintf(stderr, "Error: --probe-every-unreliable needs --strong-branch-lp-budget\n");
+    if ((probe_every_unreliable || probe_rivals) && !strong_branch_lp_budget) {
+        std::fprintf(stderr, "Error: %s needs --strong-branch-lp-budget\n",
+                     probe_every_unreliable ? "--probe-every-unreliable" : "--probe-rivals");
         return 1;
     }
     if (lazy_rows && sifting) {
@@ -1718,6 +1723,7 @@ int Cli::run(int argc, char* argv[]) {
                 solver.setProbeUntilBestReliable(*probe_until_best_reliable);
             }
             solver.setProbeEveryUnreliable(probe_every_unreliable);
+            solver.setProbeRivals(probe_rivals);
             if (strong_branch_reliability) {
                 solver.setStrongBranchReliability(*strong_branch_reliability);
             }

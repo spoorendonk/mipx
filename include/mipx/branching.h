@@ -332,9 +332,9 @@ struct StrongBranchPseudocostSample {
     /// BranchScoreMode::Hybrid: the probe closed its side, which counts as a
     /// cutoff and has no gain.
     bool cutoff = false;
-    /// BranchScoreMode::Hybrid with setProbeEveryUnreliable(): the probe
-    /// stopped at its iteration limit, which counts toward reliability and has
-    /// no gain.
+    /// BranchScoreMode::Hybrid with setProbeEveryUnreliable(), and Hybrid or
+    /// Product with setProbeRivals(): the probe stopped at its iteration limit,
+    /// which counts toward reliability and has no gain.
     bool limited = false;
 };
 
@@ -453,7 +453,8 @@ public:
     void setProbeUntilBestReliable(bool enabled) { probe_until_best_reliable_ = enabled; }
     [[nodiscard]] bool probeUntilBestReliable() const { return probe_until_best_reliable_; }
     [[nodiscard]] bool probesUntilBestReliable() const {
-        return (probe_until_best_reliable_ || probe_every_unreliable_) && strong_branch_lp_budget_;
+        return (probe_until_best_reliable_ || probe_every_unreliable_ || probe_rivals_) &&
+               strong_branch_lp_budget_;
     }
     /// Probe every column that is not reliable, the best-scored one first, also
     /// those that score below a reliable or probed one (#945). It includes
@@ -465,8 +466,22 @@ public:
     /// at every node.
     void setProbeEveryUnreliable(bool enabled) { probe_every_unreliable_ = enabled; }
     [[nodiscard]] bool probesEveryUnreliable() const {
-        return probe_every_unreliable_ && strong_branch_lp_budget_;
+        return (probe_every_unreliable_ || probe_rivals_) && strong_branch_lp_budget_;
     }
+    /// Choose the columns to probe by the spread of their cost samples, not by
+    /// their count: every column whose gain a t-test at 10 % puts below that of
+    /// the best-scored one on neither side. The others are reliable. A column
+    /// with fewer than two samples on a side cannot be tested and goes by its
+    /// count, as without this setting, and so do all while the best-scored one
+    /// has no sample on a side. When the best-scored column has no rival, it is
+    /// branched on without a probe. Off by default. It probes as
+    /// setProbeEveryUnreliable() does, within the same limits, and like it needs
+    /// the LP budget. A probe that stops at its iteration limit counts toward
+    /// its column's reliability in Product mode too.
+    // Hendel, "Enhancing MIP branching decisions by using the sample variance
+    // of pseudo costs", CPAIOR 2015, Definition 5 (#1140).
+    void setProbeRivals(bool enabled) { probe_rivals_ = enabled; }
+    [[nodiscard]] bool probesRivals() const { return probe_rivals_ && strong_branch_lp_budget_; }
     /// The least probe budget of a call, unless it is below 2, and the most
     /// candidates of a call when every unreliable column is probed.
     static constexpr Int kEveryProbeBudget = 200;
@@ -481,8 +496,8 @@ public:
 
     /// Whether both sides have enough observations to go without a probe: cost
     /// samples, and in Hybrid mode the probes that closed the side, which the
-    /// other modes sample as a cost, and those setProbeEveryUnreliable()
-    /// counts. HiGHS counts cost samples alone, but also ends strong branching
+    /// other modes sample as a cost, and those setProbeEveryUnreliable() and
+    /// setProbeRivals() count. HiGHS counts cost samples alone, but also ends strong branching
     /// by its share of the LP iterations.
     [[nodiscard]] bool isReliable(Index var) const;
     [[nodiscard]] Real upPseudoCost(Index var) const;
@@ -608,6 +623,9 @@ private:
         Real down = 0.0;
         Int up_count = 0;
         Int down_count = 0;
+        // The sums of squared deviations from the means, for probesRivals().
+        Real up_squares = 0.0;
+        Real down_squares = 0.0;
     };
 
     struct RunningMean {
@@ -670,6 +688,9 @@ private:
         RankScore pseudo_score;
         Real prefilter_score = 0.0;
         bool reliable = false;
+        // With probesRivals(): whether it may beat the best-scored column.
+        // Empty for one that cannot be tested.
+        std::optional<bool> rival{};
 
         [[nodiscard]] bool winsHistoryTie(const Candidate& other, bool objective_only) const {
             const auto score = objective_only ? objective_score : pseudo_score;
@@ -677,6 +698,13 @@ private:
             return score > other_score || (score == other_score && var < other.var);
         }
     };
+
+    [[nodiscard]] bool isReliable(const Candidate& candidate, Int needed) const;
+    // Whether the samples show the gain of @p other to be below that of @p best
+    // on neither side.
+    [[nodiscard]] bool mayBeat(const Candidate& best, const Candidate& other) const;
+    // Set Candidate::rival of all of them.
+    void markRivals(std::span<Candidate> candidates, Int needed) const;
 
     static void compareInference(const BranchInferenceCoverage& coverage,
                                  std::span<const Candidate> candidates, RankScore winner_score,
@@ -722,6 +750,7 @@ private:
     bool strong_branch_lp_budget_ = false;
     bool probe_until_best_reliable_ = false;
     bool probe_every_unreliable_ = false;
+    bool probe_rivals_ = false;
     std::int64_t spent_search_iterations_ = 0;
     std::int64_t spent_probe_iterations_ = 0;
     Real pseudocost_fallback_ = 1.0;
