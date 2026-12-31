@@ -149,6 +149,68 @@ LpProblem sideBySide(const LpProblem& a, const LpProblem& b) {
                        join(a.row_upper, b.row_upper), std::move(trips));
 }
 
+/// `lp` with each row `times` times: as few points to enumerate, but a longer
+/// propagation.
+LpProblem repeatRows(const LpProblem& lp, Index times) {
+    std::vector<Real> lo;
+    std::vector<Real> up;
+    std::vector<Triplet> trips;
+    for (Index copy = 0; copy < times; ++copy) {
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            const auto row = lp.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                trips.push_back({static_cast<Index>(lo.size()), row.indices[k], row.values[k]});
+            }
+            lo.push_back(lp.row_lower[i]);
+            up.push_back(lp.row_upper[i]);
+        }
+    }
+    return binaryModel(lp.num_cols, lp.obj, std::move(lo), std::move(up), std::move(trips));
+}
+
+/// `lp` and an orbit of four columns that no point has at one. To see that, a
+/// propagation lowers two integer columns by one in turn, hundreds of times.
+LpProblem besideSlowColumns(LpProblem lp) {
+    constexpr Real kSteps = 500.0;
+    constexpr Index kSlow = 4;
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            trips.push_back({i, row.indices[k], row.values[k]});
+        }
+    }
+    const auto add_column = [&](Real cost, Real upper, VarType type) {
+        lp.obj.push_back(cost);
+        lp.col_lower.push_back(0.0);
+        lp.col_upper.push_back(upper);
+        lp.col_type.push_back(type);
+        lp.col_names.push_back("t" + std::to_string(lp.num_cols));
+        return lp.num_cols++;
+    };
+    const auto add_row = [&](Real upper) {
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(upper);
+        lp.row_names.push_back("r" + std::to_string(lp.num_rows));
+        return lp.num_rows++;
+    };
+    const Index low = add_column(0.0, kSteps, VarType::Integer);
+    const Index high = add_column(0.0, kSteps, VarType::Integer);
+    const Index order = add_row(0.0);  // low <= high
+    trips.push_back({order, low, 1.0});
+    trips.push_back({order, high, -1.0});
+    for (Index k = 0; k < kSlow; ++k) {
+        // At one: high <= low - 1.
+        const Index slow = add_column(-1.0, 1.0, VarType::Binary);
+        const Index row = add_row(kSteps - 1.0);
+        trips.push_back({row, high, 1.0});
+        trips.push_back({row, low, -1.0});
+        trips.push_back({row, slow, kSteps});
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+    return lp;
+}
+
 /// The least objective over the points of the box of `fixed`, on `lp`'s
 /// columns shifted to a lower bound of zero as bruteForce() wants them.
 Real optimumOf(const LpProblem& fixed) {
@@ -175,9 +237,8 @@ Real optimumOf(const LpProblem& fixed) {
 }
 
 /// Fix `lp` by its symmetry and check that the optimum is still there.
-SymmetryFixingResult checkFixing(const LpProblem& lp) {
+SymmetryFixingResult checkFixing(const LpProblem& lp, SymmetryFixingOptions options = {}) {
     LpProblem fixed = lp;
-    SymmetryFixingOptions options;
     options.min_round_share = 0.0;
     const auto result = fixBySymmetry(fixed, options);
     const Real expected = bruteForce(lp);
@@ -334,6 +395,70 @@ TEST_CASE("Symmetry fixing stops at its work limit", "[symmetry-fixing]") {
     options.work_limit = 1;
     CHECK(fixBySymmetry(lp, options).work_limit_reached);
     CHECK(optimumOf(lp) == bruteForce(code(4, 2)));
+}
+
+TEST_CASE("Symmetry fixing keeps an enumerated optimum at any work limit", "[symmetry-fixing]") {
+    // From limits that stop in the detection to one that a round never meets.
+    int stopped_with_fixings = 0;
+    for (std::uint64_t limit = 64; limit < 100'000; limit *= 2) {
+        for (const auto& model : modelsToFix()) {
+            INFO(model.name << ", limit " << limit);
+            SymmetryFixingOptions options;
+            options.round_work_limit = limit;
+            const auto result = checkFixing(model.lp, options);
+            stopped_with_fixings += result.work_limit_reached && result.columns_fixed > 0;
+        }
+    }
+    CHECK(stopped_with_fixings > 0);
+}
+
+TEST_CASE("Symmetry fixing keeps the optimum when a propagation is cut short",
+          "[symmetry-fixing]") {
+    std::vector<LpProblem> models = {besideSlowColumns(code(3, 2))};
+    std::mt19937 rng(1155);
+    for (int trial = 0; trial < 12; ++trial) {
+        models.push_back(besideSlowColumns(randomCirculant(rng, 5 + trial % 3)));
+    }
+    int cut_short = 0;
+    int cut_short_with_fixings = 0;
+    for (std::size_t m = 0; m < models.size(); ++m) {
+        const MipResult expected = plainSolve(models[m]);
+        for (std::uint64_t limit = 1'000; limit < 100'000; limit += limit / 4) {
+            for (const bool in_all : {false, true}) {
+                INFO("model " << m << ", limit " << limit << (in_all ? " in all" : " a round"));
+                SymmetryFixingOptions options;
+                options.min_round_share = 0.0;
+                (in_all ? options.work_limit : options.round_work_limit) = limit;
+                LpProblem fixed = models[m];
+                const auto fixing = fixBySymmetry(fixed, options);
+                cut_short += fixing.propagations_cut_short > 0;
+                if (fixing.infeasible) {
+                    CHECK(expected.status == Status::Infeasible);
+                    continue;
+                }
+                if (fixing.columns_fixed == 0) {
+                    continue;
+                }
+                cut_short_with_fixings += fixing.propagations_cut_short > 0;
+                const MipResult result = plainSolve(fixed);
+                CHECK(result.status == expected.status);
+                if (expected.status == Status::Optimal) {
+                    CHECK(result.objective == Catch::Approx(expected.objective));
+                }
+            }
+        }
+    }
+    CHECK(cut_short > 0);
+    CHECK(cut_short_with_fixings > 0);
+}
+
+TEST_CASE("Symmetry fixing visits the rows of a multiple of 64 once", "[symmetry-fixing]") {
+    // 192 rows and 204: a propagation that ends on its 64th row ends there.
+    LpProblem even = repeatRows(code(3, 2), 16);
+    LpProblem odd = repeatRows(code(3, 2), 17);
+    REQUIRE(even.num_rows % 64 == 0);
+    REQUIRE(odd.num_rows % 64 != 0);
+    CHECK(fixBySymmetry(even).work < fixBySymmetry(odd).work);
 }
 
 TEST_CASE("Symmetry fixing leaves semi-continuous columns alone", "[symmetry-fixing]") {

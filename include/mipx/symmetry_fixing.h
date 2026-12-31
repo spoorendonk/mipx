@@ -12,9 +12,14 @@ struct LpProblem;
 /// does not depend on the machine's load.
 struct SymmetryFixingOptions {
     /// Steps of symmetry detection and of propagation, summed over the rounds.
-    std::uint64_t work_limit = 1'000'000'000;
-    /// The same for one round. A round that reaches it is the last.
-    std::uint64_t round_work_limit = 100'000'000;
+    std::uint64_t work_limit = 100'000'000;
+    /// The same for one round. The detection stops at half of it, and so does
+    /// each later step before the fixings at half of what is left then, so that
+    /// some remains to use what they found. A round that stops at any of these
+    /// is the last.
+    // Chosen in #1155 by the columns fixed and the time alone, on the 159 of
+    // 479 models that the rule changes or that take it over 0.05 s.
+    std::uint64_t round_work_limit = 20'000'000;
     /// Another round runs only after one that fixed at least this share of the
     /// integer columns.
     Real min_round_share = 0.005;
@@ -31,6 +36,8 @@ struct SymmetryFixingResult {
     Index orbits = 0;
     /// Integer columns it fixed.
     Index columns_fixed = 0;
+    /// Propagations that the work limit stopped with rows left to visit.
+    Int propagations_cut_short = 0;
     std::uint64_t work = 0;
 };
 

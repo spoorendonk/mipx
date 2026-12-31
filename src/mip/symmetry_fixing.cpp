@@ -5,7 +5,6 @@
 #include "mipx/symmetry_detection.h"
 
 #include <algorithm>
-#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -19,24 +18,40 @@ namespace {
 /// Propagation on the model's bounds that counts what it reads.
 class CountedPropagator {
 public:
-    CountedPropagator(const LpProblem& problem, std::uint64_t& work)
-        : problem_(problem), work_(work) {
+    CountedPropagator(const LpProblem& problem, SymmetryFixingResult& result)
+        : problem_(problem), result_(result) {
         dp_.load(problem);
-        work_ += static_cast<std::uint64_t>(problem.matrix.numNonzeros()) +
-                 static_cast<std::uint64_t>(problem.num_cols);
+        result_.work += static_cast<std::uint64_t>(problem.matrix.numNonzeros()) +
+                        static_cast<std::uint64_t>(problem.num_cols);
     }
 
-    [[nodiscard]] bool propagate() {
-        // propagate()'s own default budget, passed in to count the visits.
-        const Int budget = static_cast<Int>(std::min<std::int64_t>(
-            std::int64_t{DomainPropagator::kMaxRowRounds} * std::max<Index>(problem_.num_rows, 1),
-            std::numeric_limits<Int>::max()));
-        const std::uint64_t entries_before = dp_.entriesVisited();
-        Int rows_left = budget;
-        const bool feasible = dp_.propagateWithRowBudget(rows_left);
-        work_ += static_cast<std::uint64_t>(budget - rows_left) +
-                 (dp_.entriesVisited() - entries_before);
-        return feasible;
+    /// Propagate until nothing changes or the work reaches `limit`, a few rows
+    /// at a time to see it. What a stopped one tightened still holds. False
+    /// when a row cannot be met.
+    [[nodiscard]] bool propagate(std::uint64_t limit) {
+        constexpr Int kRowsAtATime = 64;
+        // propagate()'s own default budget.
+        std::int64_t rows_left =
+            std::int64_t{DomainPropagator::kMaxRowRounds} * std::max<Index>(problem_.num_rows, 1);
+        while (rows_left > 0 && result_.work < limit) {
+            const Int budget = static_cast<Int>(std::min<std::int64_t>(rows_left, kRowsAtATime));
+            const std::uint64_t entries_before = dp_.entriesVisited();
+            Int left = budget;
+            const bool feasible = dp_.propagateWithRowBudget(left);
+            rows_left -= budget - left;
+            result_.work +=
+                static_cast<std::uint64_t>(budget - left) + (dp_.entriesVisited() - entries_before);
+            if (!feasible) {
+                return false;
+            }
+            // Not by `left`: the last row can be the last of the budget, and
+            // then another call would start again with all rows.
+            if (!dp_.hasQueuedRows()) {
+                break;
+            }
+            result_.propagations_cut_short += result_.work >= limit ? 1 : 0;
+        }
+        return true;
     }
 
     DomainPropagator& domain() { return dp_; }
@@ -47,9 +62,14 @@ public:
 
 private:
     const LpProblem& problem_;
-    std::uint64_t& work_;
+    SymmetryFixingResult& result_;
     DomainPropagator dp_;
 };
+
+/// The limit of a stage that may use half of the work left before `limit`.
+std::uint64_t shareOf(std::uint64_t limit, std::uint64_t work) {
+    return work + (limit > work ? (limit - work) / 2 : 0);
+}
 
 /// Zero or in an interval: its bounds alone do not say which values it takes.
 bool isSemi(VarType type) {
@@ -126,32 +146,36 @@ public:
           found_(found),
           work_limit_(work_limit),
           result_(result),
-          prop_(problem, result.work) {}
+          prop_(problem, result) {}
 
     /// False when the model has no feasible point.
     bool run() {
-        if (!prop_.propagate()) {
+        const std::uint64_t first_limit = shareOf(work_limit_, result_.work);
+        if (!prop_.propagate(first_limit)) {
             return false;
         }
+        outOfWork(first_limit);
         std::vector<const std::vector<Index>*> chosen;
-        if (!chooseOrbits(chosen)) {
+        // Half of what is left, so that some remains to split what it chose.
+        if (!chooseOrbits(chosen, shareOf(work_limit_, result_.work))) {
             return false;
         }
         // At the start of the round only, as the point it compares with need
         // not have its largest value at the other orbits' first columns.
         if (!chosen.empty() && fixByObjective(*chosen.front())) {
-            return prop_.propagate();
+            return prop_.propagate(work_limit_);
         }
         return std::ranges::all_of(
-            chosen, [&](const auto* orbit) { return result_.work_limit_reached || split(*orbit); });
+            chosen, [&](const auto* orbit) { return outOfWork(work_limit_) || split(*orbit); });
     }
 
     DomainPropagator& domain() { return prop_.domain(); }
 
 private:
-    bool outOfWork() {
-        result_.work_limit_reached = result_.work_limit_reached || result_.work >= work_limit_;
-        return result_.work_limit_reached;
+    bool outOfWork(std::uint64_t limit) {
+        const bool out = result_.work >= limit;
+        result_.work_limit_reached = result_.work_limit_reached || out;
+        return out;
     }
 
     void setToZero(const std::vector<Index>& orbit) {
@@ -163,7 +187,8 @@ private:
     /// Of each generator set, the orbit whose first column at one sends most
     /// of its other columns to zero, the larger on a tie. The largest orbit of
     /// all comes first. What this fixes holds for every feasible point.
-    bool chooseOrbits(std::vector<const std::vector<Index>*>& chosen) {
+    /// Larger orbits are tried first, as the limit can leave some untried.
+    bool chooseOrbits(std::vector<const std::vector<Index>*>& chosen, std::uint64_t limit) {
         struct Best {
             const std::vector<Index>* orbit = nullptr;
             Index zeros = -1;
@@ -171,24 +196,32 @@ private:
         const std::vector<Index> sets = generatorSets(found_.generators, problem_.num_cols);
         std::map<Index, Best> best;
         auto& dp = prop_.domain();
+        std::vector<const std::vector<Index>*> by_size;
+        by_size.reserve(found_.orbits.size());
         for (const auto& orbit : found_.orbits) {
-            if (outOfWork()) {
+            by_size.push_back(&orbit);
+        }
+        std::ranges::stable_sort(by_size, std::ranges::greater{},
+                                 [](const auto* orbit) { return orbit->size(); });
+        for (const auto* candidate : by_size) {
+            if (outOfWork(limit)) {
                 break;
             }
+            const std::vector<Index>& orbit = *candidate;
             const Index leader = orbit.front();
             if (!prop_.isFree(leader)) {
                 continue;
             }
             dp.pushCheckpoint();
             dp.setBound(leader, 1.0, 1.0);
-            const bool feasible = prop_.propagate();
+            const bool feasible = prop_.propagate(limit);
             const auto zeros = static_cast<Index>(
                 std::ranges::count_if(orbit, [&](Index j) { return dp.getUpper(j) == 0.0; }));
             dp.popCheckpoint();
             if (!feasible) {
                 // Nor can any other column of the orbit be one.
                 setToZero(orbit);
-                if (!prop_.propagate()) {
+                if (!prop_.propagate(limit)) {
                     return false;
                 }
                 continue;
@@ -199,6 +232,7 @@ private:
                 b = {&orbit, zeros};
             }
         }
+        outOfWork(limit);  // the last orbit's propagation can have met it
         for (const auto& [set, b] : best) {
             chosen.push_back(b.orbit);
         }
@@ -223,7 +257,8 @@ private:
         }
         dp.pushCheckpoint();
         setToZero(orbit);
-        const bool no_better = !prop_.propagate() || leastObjective(problem_, dp) >= *unit;
+        const bool no_better =
+            !prop_.propagate(work_limit_) || leastObjective(problem_, dp) >= *unit;
         dp.popCheckpoint();
         if (no_better) {
             ++result_.orbits;
@@ -238,15 +273,15 @@ private:
         auto& dp = prop_.domain();
         if (dp.getUpper(leader) == 0.0) {
             setToZero(orbit);
-            return prop_.propagate();
+            return prop_.propagate(work_limit_);
         }
-        if (!prop_.isFree(leader) || outOfWork()) {
+        if (!prop_.isFree(leader)) {
             return true;
         }
         ++result_.orbits;
         dp.pushCheckpoint();
         dp.setBound(leader, 1.0, 1.0);
-        const bool one = prop_.propagate();
+        const bool one = prop_.propagate(work_limit_);
         fixed_at_one_.clear();
         if (one) {
             dp.collectTightenedColumns(touched_);
@@ -261,7 +296,7 @@ private:
 
         dp.pushCheckpoint();
         setToZero(orbit);
-        const bool zero = prop_.propagate();
+        const bool zero = prop_.propagate(work_limit_);
         if (one && zero) {
             std::erase_if(fixed_at_one_, [&](const auto& fixing) {
                 const auto& [j, value] = fixing;
@@ -282,7 +317,7 @@ private:
                 dp.setBound(j, value, value);
             }
         }
-        return prop_.propagate();
+        return prop_.propagate(work_limit_);
     }
 
     const LpProblem& problem_;
@@ -310,7 +345,9 @@ SymmetryFixingResult fixBySymmetry(LpProblem& problem, const SymmetryFixingOptio
         const std::uint64_t round_limit =
             std::min(options.work_limit, result.work + options.round_work_limit);
         SymmetryDetectionOptions detection;
-        detection.work_limit = std::min(detection.work_limit, round_limit - result.work);
+        detection.work_limit =
+            std::min(detection.work_limit, shareOf(round_limit, result.work) - result.work);
+        // Stopped at its limit, it still gives symmetries of the model.
         const SymmetryDetectionResult found = detectSymmetry(problem, detection);
         result.work += found.work;
         result.work_limit_reached = found.work_limit_reached;
@@ -324,6 +361,7 @@ SymmetryFixingResult fixBySymmetry(LpProblem& problem, const SymmetryFixingOptio
             result.infeasible = true;
             return result;
         }
+        result.work_limit_reached = result.work_limit_reached || result.work >= round_limit;
         // Only the fixings go on. The continuous bounds of this round hold for
         // the optimum it kept, and the next one can keep another.
         Index fixed = 0;
