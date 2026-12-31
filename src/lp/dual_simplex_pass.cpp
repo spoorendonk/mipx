@@ -1920,8 +1920,13 @@ std::optional<LpResult> DualSimplexSolver::Pass::start() {
         s.has_basis_ && s.factors_available_ && s.lu_.dimension() == s.num_rows_;
     kept_start = std::exchange(s.kept_start_, false) && factors_usable;
 
-    // So are those the main pass left when it asked for this box pass.
-    const bool factored_start = std::exchange(s.start_factored_, false) && factors_usable;
+    // So are those the main pass left when it asked for this box pass, and
+    // the last solve's if nothing changed the basis since (#1162). Unlike
+    // returnToBasis()'s, they come with the weights any other start has.
+    const bool box_start = std::exchange(s.start_factored_, false) && factors_usable;
+    const bool in_memory_start = std::exchange(s.may_keep_factors_, false) && !kept_start &&
+                                 !box_start && s.factorsFitModel();
+    const bool factored_start = box_start || in_memory_start;
 
     // Rebuild augmented matrix as [A | -I] for correct basis representation.
     if (kept_start || factored_start ? deadline.passed() : !s.buildBasisMatrixSource(deadline)) {
@@ -2038,6 +2043,7 @@ std::optional<LpResult> DualSimplexSolver::Pass::start() {
     // Barrier crossover can request lower fill for its warm start. Later
     // simplex refactorizations use the usual pivot search.
     s.basis_start_stats_.kept_factors |= kept_start;
+    s.basis_start_stats_.factors_in_memory |= in_memory_start;
     const bool start_factored = kept_start || factored_start || factorBasis(&RefactorStats::start);
     if (kept_start || factored_start) {
         putBacktrackingBasis();

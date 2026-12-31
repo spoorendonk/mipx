@@ -1340,6 +1340,7 @@ LpResult DualSimplexSolver::solve() {
     } stall_switch_scope{*this};
     repair_overshot_ = false;
     box_phase1_ran_ = false;
+    may_keep_factors_ = options_.keep_start_factors;
     LpResult res = solveWithColdFallback(deadline);
     // Overshooting a primal repair row (#539) trusts the dual phase to find
     // an entry that repairs it, which the row check before the pivot only
@@ -3138,7 +3139,8 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
         return;
     }
 
-    // From here the next solve factorizes, also on the fast path.
+    // From here the next solve factorizes, also on the fast path, unless
+    // keep_start_factors finds its factors in memory.
     kept_start_ = false;
 
     // Fast path: identical basis status vector already installed.
@@ -3147,9 +3149,15 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
         return;
     }
 
+    // The same basic variables: the factors stay good for basis_ in its
+    // order, which the LU's positions follow.
+    const bool keep_factors =
+        options_.keep_start_factors && factorsFitModel() &&
+        std::ranges::all_of(basis_, [&](Index k) { return basis[k] == BasisStatus::Basic; });
+
     // Ensure solution vectors are allocated.
     optimal_basis_current_ = false;
-    factors_available_ = false;
+    factors_available_ = keep_factors;
     var_status_.resize(n);
     primal_.resize(n, 0.0);
     dual_.resize(num_rows_, 0.0);
@@ -3164,13 +3172,18 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
     dse_total_work_ = 0.0;
     dse_window_pivots_ = 0;
 
-    basis_.clear();
-    basis_pos_.assign(n, -1);
+    if (!keep_factors) {
+        basis_.clear();
+        basis_pos_.assign(n, -1);
+    }
     nonbasic_.clear();
     nonbasic_pos_.assign(n, -1);
 
     for (Index k = 0; k < n; ++k) {
         if (basis[k] == BasisStatus::Basic) {
+            if (keep_factors) {
+                continue;  // in place already
+            }
             var_status_[k] = BasisStatus::Basic;
             basis_pos_[k] = static_cast<Index>(basis_.size());
             basis_.push_back(k);

@@ -145,6 +145,7 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(retain_dse_weights),
     MIPX_FIELD(dse_exact_pivot_weight),
     MIPX_FIELD(warm_verdict_as_cold),
+    MIPX_FIELD(keep_start_factors),
 });
 
 #undef MIPX_FIELD

@@ -699,6 +699,14 @@ struct DualSimplexOptions {
     // through pivots after addRows, which the check is for. Off by default.
     bool warm_verdict_as_cold = false;
 
+    // Start a solve() from the factors in memory, their updates included,
+    // when they are of its basis over the same rows and columns, instead of
+    // factorizing it anew (#935, #1162): after bound changes alone, or a
+    // setBasis with the same basic variables. Only a call's first pass does;
+    // a later one can follow a verdict the factors spoiled. It factorizes as
+    // before where an LU trigger asks for it. Off by default.
+    bool keep_start_factors = false;
+
     /// enable_bfrt and enable_adaptive_bfrt, the unset ones as `pricing` has
     /// them.
     [[nodiscard]] bool bfrtEnabled() const {
@@ -1125,7 +1133,8 @@ public:
     /// Basis starts and recoveries across all passes of the most recent solve().
     struct BasisStartStats {
         bool cold_start = false;
-        bool kept_factors = false;  // started from returnToBasis()'s factors
+        bool kept_factors = false;       // started from returnToBasis()'s factors
+        bool factors_in_memory = false;  // from the last ones (keep_start_factors)
         bool singular_recovery = false;
         // The triangular crash (#614), summed over its runs but for the
         // dual infeasible columns, which are the last run's: structurals only,
@@ -1633,6 +1642,15 @@ private:
     bool kept_start_weights_ = false;
     // structure_serial_ when the LU was last factorized.
     std::uint64_t factors_structure_serial_ = 0;
+    // Set by solve() under keep_start_factors, for its first pass alone.
+    bool may_keep_factors_ = false;
+    // Whether the LU is of basis_ in its order, over the model as it is, and
+    // no trigger asks to factorize it anew.
+    [[nodiscard]] bool factorsFitModel() const {
+        return has_basis_ && factors_available_ && augmented_current_ &&
+               lu_.dimension() == num_rows_ && factors_structure_serial_ == structure_serial_ &&
+               lu_.refactorReason() == SparseLU::RefactorReason::None;
+    }
     // Factorizes basis_ unless the factors at hand are its own, for an edit
     // call; `source_current` says that augmented_ is [A | -I] of the model.
     // False on a singular basis or a passed deadline.
