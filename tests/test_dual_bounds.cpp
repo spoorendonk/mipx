@@ -106,7 +106,6 @@ TEST_CASE("DualBounds: a free column bounds the duals of its >= rows from above"
     CHECK(b.sumUpperOrig(1) == kInf);
     CHECK_THAT(b.sumUpper(1), WithinAbs(2.0, 1e-12));
     CHECK_THAT(b.sumUpper(1, -1.0), WithinAbs(1.0, 1e-12));
-    CHECK(b.residualSumUpper(1, 0, 1.0) == 0.0);
     CHECK(b.residualSumUpperOrig(1, 0, 1.0) == 0.0);
     CHECK(b.residualSumLowerOrig(0, 0, 1.0) == 0.0);
     CHECK(b.residualSumUpperOrig(0, 0, 1.0) == kInf);

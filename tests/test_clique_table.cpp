@@ -843,122 +843,6 @@ TEST_CASE("CliqueTable: propagate infeasibility", "[clique_table]") {
     CHECK_FALSE(feasible);
 }
 
-TEST_CASE("CliqueTable: findObjectiveCliques", "[clique_table]") {
-    // 4 binary vars with positive obj coefficients and mutual conflicts.
-    // x0+x1 <= 1, x0+x2 <= 1, x1+x2 <= 1 (complete triangle).
-    // x3 has positive obj but no conflicts with x0,x1,x2.
-    LpProblem prob;
-    prob.num_cols = 4;
-    prob.num_rows = 3;
-    prob.matrix = SparseMatrix(3, 4,
-                               {
-                                   {0, 0, 1.0},
-                                   {0, 1, 1.0},
-                                   {1, 0, 1.0},
-                                   {1, 2, 1.0},
-                                   {2, 1, 1.0},
-                                   {2, 2, 1.0},
-                               });
-    prob.row_lower = {-kInf, -kInf, -kInf};
-    prob.row_upper = {1.0, 1.0, 1.0};
-    prob.col_lower = {0.0, 0.0, 0.0, 0.0};
-    prob.col_upper = {1.0, 1.0, 1.0, 1.0};
-    prob.col_type = {VarType::Binary, VarType::Binary, VarType::Binary, VarType::Binary};
-    prob.obj = {3.0, 2.0, 1.0, 0.5};
-    prob.sense = Sense::Minimize;
-
-    ConflictGraph graph;
-    graph.build(prob);
-
-    CliqueTable table;
-    table.build(prob, graph);
-
-    auto obj_cliques = table.findObjectiveCliques(prob, graph);
-    CHECK(!obj_cliques.empty());
-
-    // The objective clique should contain a subset of {x0, x1, x2}
-    // since they all mutually conflict and have positive obj coefficients.
-    // x3 may or may not appear depending on its conflicts.
-    for (const auto& clq : obj_cliques) {
-        CHECK(clq.literals.size() >= 2);
-    }
-}
-
-TEST_CASE("CliqueTable: cliquePartition", "[clique_table]") {
-    // 5 binary vars: x0+x1+x2 <= 1, x2+x3+x4 <= 1.
-    // Fractional LP: all at 0.4.
-    auto prob = makeFiveBinarySetPacking();
-
-    ConflictGraph graph;
-    graph.build(prob);
-
-    CliqueTable table;
-    table.build(prob, graph);
-
-    std::vector<Real> primals = {0.4, 0.4, 0.4, 0.4, 0.4};
-    auto partition = table.cliquePartition(primals, prob);
-
-    // At least one partition element with >= 2 fractional variables.
-    CHECK(!partition.empty());
-    for (const auto& clq : partition) {
-        CHECK(clq.literals.size() >= 2);
-    }
-
-    // Each variable should appear in at most one partition element.
-    std::vector<int> counts(prob.num_cols, 0);
-    for (const auto& clq : partition) {
-        for (const auto& lit : clq.literals) {
-            counts[lit.var]++;
-        }
-    }
-    for (Index j = 0; j < prob.num_cols; ++j) {
-        CHECK(counts[j] <= 1);
-    }
-}
-
-TEST_CASE("CliqueTable: findSubstitutions", "[clique_table]") {
-    // 2-clique equality: x0 + x1 = 1 => x1 = 1 - x0.
-    LpProblem prob;
-    prob.num_cols = 3;
-    prob.num_rows = 2;
-    prob.matrix = SparseMatrix(2, 3,
-                               {
-                                   {0, 0, 1.0},
-                                   {0, 1, 1.0},
-                                   {1, 1, 1.0},
-                                   {1, 2, 1.0},
-                               });
-    prob.row_lower = {1.0, -kInf};
-    prob.row_upper = {1.0, 1.0};
-    prob.col_lower = {0.0, 0.0, 0.0};
-    prob.col_upper = {1.0, 1.0, 1.0};
-    prob.col_type = {VarType::Binary, VarType::Binary, VarType::Binary};
-    prob.obj = {0.0, 0.0, 0.0};
-
-    ConflictGraph graph;
-    graph.build(prob);
-
-    CliqueTable table;
-    table.build(prob, graph);
-
-    auto subs = table.findSubstitutions(prob);
-    CHECK(!subs.empty());
-
-    // At least one substitution should involve x0 and x1
-    // (the 2-clique equality pair).
-    bool found = false;
-    for (const auto& s : subs) {
-        if ((s.eliminated == 1 && s.substitute == 0) || (s.eliminated == 0 && s.substitute == 1)) {
-            found = true;
-            // In a non-complemented 2-clique equality x0+x1=1,
-            // the substitution should be x_eliminated = 1 - x_substitute,
-            // so complement should be true.
-            CHECK(s.complement);
-        }
-    }
-    CHECK(found);
-}
-
 TEST_CASE("ConflictGraph: Integer [0, 1] columns count as binaries", "[clique_table]") {
     // MIPLIB declares 0/1 variables as MARKER INTORG integers with UP 1, which
     // the MPS reader types Integer, not Binary (issue #218).
@@ -979,8 +863,6 @@ TEST_CASE("ConflictGraph: Integer [0, 1] columns count as binaries", "[clique_ta
     CliqueTable table;
     table.build(prob, graph);
     CHECK(table.numCliques() >= 2);
-    const std::vector<Real> primals = {0.5, 0.5, 0.0, 0.5, 0.5};
-    CHECK_FALSE(table.cliquePartition(primals, prob).empty());
 }
 
 TEST_CASE("ConflictGraph: a general integer column is not a binary", "[clique_table]") {

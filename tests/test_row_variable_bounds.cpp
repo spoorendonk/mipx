@@ -245,8 +245,10 @@ TEST_CASE("Row variable bounds: the tighter bound of a pair stays", "[variable_b
         store.addFromRows(m.problem);
         REQUIRE(store.vubs(x).size() == 2);
         CHECK(store.numVUBs() == 2);
-        CHECK(store.impliedUpper(x, y, true) == 3.0);
-        CHECK(store.impliedUpper(x, y2, true) == 4.0);
+        for (const auto& bound : store.vubs(x)) {
+            CHECK(bound.coeff + bound.constant == (bound.binary_var == y ? 3.0 : 4.0));
+        }
+        CHECK(store.vubs(x)[0].binary_var != store.vubs(x)[1].binary_var);
     }
     SECTION("but not over a tighter one of probing") {
         VariableBoundStore store;
@@ -277,7 +279,9 @@ TEST_CASE("Row variable bounds: a long slack row costs its entries only",
     store.init(m.problem.num_cols);
     CHECK(store.addFromRows(m.problem) < 10 * kEach);
     CHECK(store.numVUBs() == kEach);
-    CHECK(store.impliedUpper(kEach, 0, true) == 1.0);
+    REQUIRE(store.vubs(kEach).size() == 1);
+    CHECK(store.vubs(kEach)[0].binary_var == 0);
+    CHECK(store.vubs(kEach)[0].coeff + store.vubs(kEach)[0].constant == 1.0);
 
     VariableBoundStore late;
     late.init(m.problem.num_cols);

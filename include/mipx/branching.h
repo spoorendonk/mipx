@@ -31,32 +31,6 @@ inline Real fractionality(Real val) {
     return std::abs(val - std::round(val));
 }
 
-/// Interface for branching variable selection.
-class BranchingRule {
-public:
-    virtual ~BranchingRule() = default;
-
-    /// Select a fractional integer variable to branch on.
-    /// Returns the variable index, or -1 if all integer variables are integral.
-    virtual Index select(std::span<const Real> primal_values, std::span<const VarType> var_types,
-                         std::span<const Real> col_lower,
-                         std::span<const Real> col_upper) const = 0;
-};
-
-/// Branch on the variable with fractionality closest to 0.5.
-class MostFractionalBranching : public BranchingRule {
-public:
-    Index select(std::span<const Real> primal_values, std::span<const VarType> var_types,
-                 std::span<const Real> col_lower, std::span<const Real> col_upper) const override;
-};
-
-/// Branch on the first fractional integer variable found.
-class FirstFractionalBranching : public BranchingRule {
-public:
-    Index select(std::span<const Real> primal_values, std::span<const VarType> var_types,
-                 std::span<const Real> col_lower, std::span<const Real> col_upper) const override;
-};
-
 enum class BranchDecisionReason {
     StrongProbe,
     ReliablePrediction,
@@ -806,11 +780,6 @@ std::shared_ptr<const InheritedBounds> boundsForChildren(
 /// Create two child nodes by branching on variable branch_var with value branch_val.
 /// Left child: x_j <= floor(branch_val), right child: x_j >= ceil(branch_val).
 std::pair<BnbNode, BnbNode> createChildren(BnbNode parent, Index branch_var, Real branch_val);
-
-/// Split a violated SOS2 at an interior position. Both sides keep that position.
-std::vector<BnbNode> createSos2Children(BnbNode parent, std::span<const Index> members,
-                                        std::size_t split, std::span<const Real> lower,
-                                        std::span<const Real> upper);
 
 /// Create the two support branches, recording both bounds for each excluded member.
 std::vector<BnbNode> createSosChildren(BnbNode parent, std::span<const Index> left_excluded,

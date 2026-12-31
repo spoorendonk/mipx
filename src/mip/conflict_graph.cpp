@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <queue>
 
 namespace mipx {
 
@@ -35,8 +34,6 @@ void ConflictGraph::build(const LpProblem& problem) {
     rows_.clear();
     entries_.clear();
     literal_rows_.assign(static_cast<std::size_t>(numLiterals()), {});
-    fixed_.assign(num_binaries_, false);
-    fixed_value_.assign(num_binaries_, 0.0);
     num_edges_ = 0;
     reads_ = 0;
 
@@ -263,75 +260,6 @@ Index ConflictGraph::toOriginalIndex(Index bin_idx) const {
     if (bin_idx < 0 || bin_idx >= num_binaries_)
         return -1;
     return bin_to_col_[bin_idx];
-}
-
-std::vector<Index> ConflictGraph::connectedComponents(Index& num_components) const {
-    std::vector<Index> comp(num_binaries_, -1);
-    num_components = 0;
-
-    // One stamp for the whole search: a literal found once needs no second
-    // visit.
-    std::vector<std::uint32_t> mark(literal_rows_.size(), 0);
-    std::vector<Index> found;
-    for (Index b = 0; b < num_binaries_; ++b) {
-        if (comp[b] >= 0)
-            continue;
-
-        // BFS from binary variable b.
-        Index comp_id = num_components++;
-        std::queue<Index> bfs;
-        bfs.push(b);
-        comp[b] = comp_id;
-
-        while (!bfs.empty()) {
-            Index col = bin_to_col_[bfs.front()];
-            bfs.pop();
-
-            // Check both literal polarities for neighbors.
-            for (const bool complemented : {false, true}) {
-                found.clear();
-                collectNeighbors({col, complemented}, mark, 1, found);
-                for (const Index id : found) {
-                    Index nb = toBinaryIndex(Literal::fromId(id).var);
-                    if (comp[nb] < 0) {
-                        comp[nb] = comp_id;
-                        bfs.push(nb);
-                    }
-                }
-            }
-        }
-    }
-
-    return comp;
-}
-
-void ConflictGraph::fixVariable(Index col, Real value) {
-    Index bin = toBinaryIndex(col);
-    if (bin < 0)
-        return;
-    fixed_[bin] = true;
-    fixed_value_[bin] = value;
-}
-
-void ConflictGraph::unfixVariable(Index col) {
-    Index bin = toBinaryIndex(col);
-    if (bin < 0)
-        return;
-    fixed_[bin] = false;
-}
-
-bool ConflictGraph::isFixed(Index col) const {
-    Index bin = toBinaryIndex(col);
-    if (bin < 0)
-        return false;
-    return fixed_[bin];
-}
-
-Real ConflictGraph::fixedValue(Index col) const {
-    Index bin = toBinaryIndex(col);
-    if (bin < 0)
-        return 0.0;
-    return fixed_value_[bin];
 }
 
 }  // namespace mipx

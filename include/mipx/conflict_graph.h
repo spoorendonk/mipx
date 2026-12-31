@@ -121,22 +121,6 @@ public:
     /// Mapping from internal binary index to original variable index.
     [[nodiscard]] Index toOriginalIndex(Index bin_idx) const;
 
-    /// Find connected components. Returns component id per binary variable.
-    [[nodiscard]] std::vector<Index> connectedComponents(Index& num_components) const;
-
-    /// Fix a variable during tree search, updating adjacency info.
-    /// This does not structurally remove nodes; it marks them as fixed.
-    void fixVariable(Index col, Real value);
-
-    /// Unfix a variable (backtrack).
-    void unfixVariable(Index col);
-
-    /// Check if a variable is fixed.
-    [[nodiscard]] bool isFixed(Index col) const;
-
-    /// Get fixed value. Undefined if not fixed.
-    [[nodiscard]] Real fixedValue(Index col) const;
-
 private:
     struct Row {
         std::size_t start = 0;
@@ -175,10 +159,6 @@ private:
 
     /// Mapping: binary index -> original col.
     std::vector<Index> bin_to_col_;
-
-    /// Fixed status.
-    std::vector<bool> fixed_;
-    std::vector<Real> fixed_value_;
 
     Index num_edges_ = 0;
     std::int64_t reads_ = 0;

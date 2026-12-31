@@ -3008,30 +3008,6 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 // McKinnon, "Hyper-sparsity in the revised simplex method and how to exploit
 // it", Comput. Optim. Appl. 32, 2005).
 
-void SparseLU::applyFT(std::span<Real> x) const {
-    // Product-form update: E^{-1} * x where E has column pivot_pos replaced by d.
-    // E^{-1} * x: x'[p] = x[p] / d[p], x'[i] = x[i] - d[i] * x'[p] for i != p.
-    for (Index u = 0; u < numProductEtas(); ++u) {
-        Index pos = ft_pivot_pos_[u];
-        x[pos] *= ft_pivot_inv_[u];
-        Real xp = x[pos];
-        if (xp == 0.0) {
-            continue;
-        }
-        if (ft_is_dense_[u] != 0) {
-            Index dense_off = ft_dense_offset_[u];
-            const Real* dense = ft_dense_value_.data() + dense_off;
-            denseAxpySubtract(x, dense, xp);
-            continue;
-        }
-        const Index start = ft_start_[u];
-        const Index end = ft_start_[u + 1];
-        for (Index k = start; k < end; ++k) {
-            x[ft_index_[k]] -= ft_value_[k] * xp;
-        }
-    }
-}
-
 void SparseLU::applyFTTranspose(std::span<Real> x) const {
     // (E^{-1})^T * x in reverse order.
     // (E^{-1})^T: x'[i] stays for i != p, x'[p] = (x[p] - sum d[i]*x[i]) / d[p].

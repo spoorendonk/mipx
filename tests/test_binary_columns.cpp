@@ -218,28 +218,18 @@ TEST_CASE("Binary columns: symmetry breaking on the MARKER knapsack matches the 
     const auto marker = readKnapsack("knapsack4_marker.mps");
 
     SymmetryManager bv_sym;
-    bv_sym.detectFull(bv);
+    bv_sym.detect(bv);
     SymmetryManager marker_sym;
-    marker_sym.detectFull(marker);
+    marker_sym.detect(marker);
     REQUIRE(bv_sym.hasSymmetry());
     CHECK(marker_sym.orbits() == bv_sym.orbits());
-    REQUIRE(bv_sym.numGenerators() > 0);
-    CHECK(marker_sym.numGenerators() == bv_sym.numGenerators());
 
-    // Binary generators get symresacks and the four-column orbit an
-    // orbitope; read as general integers they would get lex-leaders only.
     LpProblem bv_work = bv;
     LpProblem marker_work = marker;
-    const Index bv_added = bv_sym.addSymbreakConstraints(bv_work);
-    const Index marker_added = marker_sym.addSymbreakConstraints(marker_work);
-    CHECK(bv_added > 0);
-    CHECK(marker_added == bv_added);
+    const Index bv_added = bv_sym.addSymmetryCuts(bv_work);
+    CHECK(bv_added == 3);
+    CHECK(marker_sym.addSymmetryCuts(marker_work) == bv_added);
     CHECK(marker_work.row_names == bv_work.row_names);
-    bool has_orbitope = false;
-    for (const auto& name : bv_work.row_names) {
-        has_orbitope = has_orbitope || name.starts_with("orbitope_");
-    }
-    CHECK(has_orbitope);
 }
 
 TEST_CASE("Binary columns: BV and MARKER binaries share a symmetry orbit",
@@ -254,9 +244,4 @@ TEST_CASE("Binary columns: BV and MARKER binaries share a symmetry orbit",
     by_signature.detect(mixed);
     REQUIRE(by_signature.orbits().size() == 1);
     CHECK(by_signature.orbits()[0] == std::vector<Index>{0, 1, 2, 3});
-
-    SymmetryManager full;
-    full.detectFull(mixed);
-    REQUIRE(full.orbits().size() == 1);
-    CHECK(full.orbits()[0] == std::vector<Index>{0, 1, 2, 3});
 }

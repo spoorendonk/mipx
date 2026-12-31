@@ -209,17 +209,6 @@ void NodeQueue::CompactIndexes::erase(Int slot) {
     free_slot = slot;
 }
 
-void NodeQueue::CompactIndexes::clear() {
-    entries.clear();
-    best_bound.slots.clear();
-    best_first.slots.clear();
-    depth_first.slots.clear();
-    best_estimate.slots.clear();
-    depth_biased.slots.clear();
-    hybrid_estimate.slots.clear();
-    free_slot = kNoSlot;
-}
-
 Int NodeQueue::CompactIndexes::nextId(NodePolicy policy) const {
     switch (policy) {
         case NodePolicy::BestFirst:
@@ -423,41 +412,6 @@ std::vector<Int> NodeQueue::pruneWithIds(Real cutoff) {
     for (Int id : to_erase)
         eraseNode(nodes_.find(id));
     return to_erase;
-}
-
-std::vector<BnbNode> NodeQueue::takeAll() {
-    std::vector<BnbNode> out;
-    out.reserve(nodes_.size());
-    for (auto& [id, entry] : nodes_) {
-        static_cast<void>(id);
-        out.push_back(std::move(entry.node));
-    }
-    clear();
-    return out;
-}
-
-void NodeQueue::clear() {
-    nodes_.clear();
-    open_weight_ = 0.0;
-    if (compact_)
-        compact_->clear();
-    best_bound_.clear();
-    best_first_.clear();
-    depth_first_.clear();
-    best_estimate_.clear();
-    depth_biased_.clear();
-    hybrid_estimate_.clear();
-}
-
-void NodeQueue::replaceAll(std::vector<BnbNode> nodes) {
-    clear();
-    for (auto& node : nodes) {
-        if (node.id < 0 || nodes_.contains(node.id)) {
-            node.id = next_id_;
-        }
-        next_id_ = std::max(next_id_, node.id + 1);
-        insertNode(std::move(node));
-    }
 }
 
 }  // namespace mipx

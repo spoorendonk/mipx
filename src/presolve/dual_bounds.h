@@ -119,9 +119,7 @@ public:
     [[nodiscard]] Index numInfSumUpper(Index col) const { return sums_[col].upper_inf; }
     [[nodiscard]] Index numInfSumLowerOrig(Index col) const { return sums_[col].lower_orig_inf; }
     [[nodiscard]] Index numInfSumUpperOrig(Index col) const { return sums_[col].upper_orig_inf; }
-    /// The sums less row `row`'s term, `a` being its coefficient in `col`.
-    [[nodiscard]] Real residualSumLower(Index col, Index row, Real a) const;
-    [[nodiscard]] Real residualSumUpper(Index col, Index row, Real a) const;
+    /// The Orig sums less row `row`'s term, `a` being its coefficient in `col`.
     [[nodiscard]] Real residualSumLowerOrig(Index col, Index row, Real a) const;
     [[nodiscard]] Real residualSumUpperOrig(Index col, Index row, Real a) const;
 

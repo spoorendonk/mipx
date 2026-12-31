@@ -66,10 +66,6 @@ public:
     /// Check if a variable is tracked as binary.
     [[nodiscard]] bool isBinary(Index var) const;
 
-    /// Compute transitive closure of current implications.
-    /// Returns number of new implications added.
-    Int computeTransitiveClosure();
-
     /// Detect variable equivalences from implication chains.
     /// x=0 => y=1 AND y=1 => x=0 means x and 1-y are equivalent.
     [[nodiscard]] std::vector<VariableEquivalence> detectEquivalences() const;

@@ -261,23 +261,6 @@ TEST_CASE("Single node push/pop roundtrip", "[node_queue]") {
     REQUIRE(result.id >= 0);
 }
 
-TEST_CASE("takeAll and replaceAll preserve queue contents", "[node_queue]") {
-    NodeQueue q;
-    BnbNode a, b;
-    a.lp_bound = 3.0;
-    b.lp_bound = 1.0;
-    q.push(a);
-    q.push(b);
-
-    auto nodes = q.takeAll();
-    REQUIRE(q.empty());
-    REQUIRE(nodes.size() == 2);
-
-    q.replaceAll(std::move(nodes));
-    REQUIRE(q.size() == 2);
-    REQUIRE(q.bestBound() == 1.0);
-}
-
 TEST_CASE("popById returns the requested node and only that node", "[node_queue]") {
     NodeQueue q;
     BnbNode a;
@@ -320,46 +303,41 @@ TEST_CASE("popById reports nodes removed by prune", "[node_queue]") {
     CHECK(kept->id == id_good);
 }
 
-TEST_CASE("NodeQueue preserves ascending-ID scans and bulk operations with sparse IDs",
-          "[node_queue]") {
+TEST_CASE("NodeQueue scans and prunes by ascending ID when IDs are missing", "[node_queue]") {
     const bool compact = GENERATE(false, true);
     NodeQueue queue(NodePolicy::BestFirst, compact);
-    constexpr Int far_id = 1'000'000'000;
-    const auto node = [](Int id, Real bound) {
-        BnbNode result;
-        result.id = id;
-        result.lp_bound = bound;
-        return result;
-    };
-    auto incompatible = node(6, 1.0);
-    incompatible.bound_changes = {{0, 0.0, true}};
-    queue.replaceAll(
-        {node(far_id, 5.0), node(41, 7.0), incompatible, node(41, 1.0), node(-1, 2.0)});
+    // IDs 0 to 7; 0, 2 and 5 leave again.
+    for (const Real bound : {4.0, 1.0, 3.0, 7.0, 5.0, 6.0, 1.0, 2.0}) {
+        BnbNode node;
+        node.lp_bound = bound;
+        if (queue.size() == 1) {
+            node.bound_changes = {{0, 0.0, true}};
+        }
+        queue.push(std::move(node));
+    }
+    for (const Int id : {5, 0, 2}) {
+        REQUIRE(queue.popById(id).has_value());
+    }
 
     std::vector<Int> visited;
     queue.visitQueuedNodes([&](const BnbNode& node) { visited.push_back(node.id); });
-    CHECK(visited == std::vector<Int>{6, 41, far_id, far_id + 1, far_id + 2});
+    CHECK(visited == std::vector<Int>{1, 3, 4, 6, 7});
+    // Node 1 alone does not accept the incumbent.
     constexpr std::array incumbent{1.0};
     constexpr std::array types{VarType::Integer};
-    CHECK(queue.incumbentCompatibleId(incumbent, types) == 41);
-    CHECK(queue.pruneWithIds(5.0) == std::vector<Int>{41, far_id});
-    CHECK(queue.incumbentCompatibleId(incumbent, types) == far_id + 1);
+    CHECK(queue.incumbentCompatibleId(incumbent, types) == 3);
+    CHECK(queue.pruneWithIds(5.0) == std::vector<Int>{3, 4});
+    CHECK(queue.incumbentCompatibleId(incumbent, types) == 6);
     CHECK(queue.bestBound() == 1.0);
 
-    auto nodes = queue.takeAll();
-    REQUIRE(nodes.size() == 3);
-    CHECK(nodes[0].id == 6);
-    CHECK(nodes[1].id == far_id + 1);
-    CHECK(nodes[2].id == far_id + 2);
+    BnbNode last;
+    last.lp_bound = 1.0;
+    CHECK(queue.push(std::move(last)) == 8);
+    for (const Int id : {1, 6, 8, 7}) {
+        CHECK(queue.pop().id == id);
+    }
     CHECK(queue.empty());
     CHECK(queue.bestBound() == kInf);
-    std::swap(nodes[0], nodes[2]);
-    queue.replaceAll(std::move(nodes));
-    CHECK(queue.push(node(-1, 1.0)) == far_id + 3);
-    CHECK(queue.pop().id == 6);
-    CHECK(queue.pop().id == far_id + 1);
-    CHECK(queue.pop().id == far_id + 3);
-    CHECK(queue.pop().id == far_id + 2);
 }
 
 TEST_CASE("NodeQueue prunes the nodes a walk over all of them finds, by ascending ID",
@@ -506,12 +484,7 @@ TEST_CASE("NodeQueue keeps the open weight through every insertion and removal",
             check();
         }
     }
-    auto nodes = queue.takeAll();
-    REQUIRE_FALSE(nodes.empty());
-    CHECK(queue.openWeight() == 0.0);
-    queue.replaceAll(std::move(nodes));
-    CHECK(queue.openWeight() > 0.0);
-    check();
+    REQUIRE_FALSE(queue.empty());
     while (!queue.empty()) {
         queue.pop();
     }

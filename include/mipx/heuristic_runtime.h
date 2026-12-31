@@ -62,7 +62,6 @@ public:
     [[nodiscard]] std::optional<HeuristicSolution> bestSolution() const;
     [[nodiscard]] bool hasSolution() const;
     [[nodiscard]] Real bestObjective() const;
-    [[nodiscard]] uint64_t updateCount() const;
 
 private:
     struct Entry {
@@ -77,7 +76,6 @@ private:
     mutable std::mutex mutex_;
     std::optional<Entry> best_;
     Observer observer_;
-    uint64_t update_count_ = 0;
 };
 
 class RestartStrategyEngine {

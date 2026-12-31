@@ -145,33 +145,6 @@ TEST_CASE("ConflictGraph: neighbors", "[conflict_graph]") {
     CHECK(nbrs0.size() == 1);
 }
 
-TEST_CASE("ConflictGraph: connected components", "[conflict_graph]") {
-    auto prob = makeSetPackingProblem();
-    ConflictGraph graph;
-    graph.build(prob);
-
-    Index num_comp = 0;
-    auto comps = graph.connectedComponents(num_comp);
-    // All three are connected through x1.
-    CHECK(num_comp == 1);
-    CHECK(comps[0] == comps[1]);
-    CHECK(comps[1] == comps[2]);
-}
-
-TEST_CASE("ConflictGraph: fix/unfix variables", "[conflict_graph]") {
-    auto prob = makeSetPackingProblem();
-    ConflictGraph graph;
-    graph.build(prob);
-
-    CHECK_FALSE(graph.isFixed(0));
-    graph.fixVariable(0, 1.0);
-    CHECK(graph.isFixed(0));
-    CHECK(graph.fixedValue(0) == 1.0);
-
-    graph.unfixVariable(0);
-    CHECK_FALSE(graph.isFixed(0));
-}
-
 TEST_CASE("ConflictGraph: add conflict manually", "[conflict_graph]") {
     auto prob = makeSetPackingProblem();
     ConflictGraph graph;
@@ -188,7 +161,7 @@ TEST_CASE("ConflictGraph: add conflict manually", "[conflict_graph]") {
     CHECK(graph.numEdges() == edges_before + 1);
 }
 
-TEST_CASE("ConflictGraph: disconnected components", "[conflict_graph]") {
+TEST_CASE("ConflictGraph: no conflicts across separate rows", "[conflict_graph]") {
     // 4 binaries: x0+x1<=1, x2+x3<=1 (two separate cliques).
     LpProblem prob;
     prob.num_cols = 4;
@@ -210,10 +183,9 @@ TEST_CASE("ConflictGraph: disconnected components", "[conflict_graph]") {
     ConflictGraph graph;
     graph.build(prob);
 
-    Index num_comp = 0;
-    auto comps = graph.connectedComponents(num_comp);
-    CHECK(num_comp == 2);
-    CHECK(comps[0] == comps[1]);
-    CHECK(comps[2] == comps[3]);
-    CHECK(comps[0] != comps[2]);
+    CHECK(graph.numEdges() == 2);
+    CHECK(graph.conflicts({0, false}, {1, false}));
+    CHECK(graph.conflicts({2, false}, {3, false}));
+    CHECK_FALSE(graph.conflicts({0, false}, {2, false}));
+    CHECK_FALSE(graph.conflicts({1, false}, {3, false}));
 }

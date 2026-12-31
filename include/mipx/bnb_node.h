@@ -179,12 +179,6 @@ public:
         }
     }
 
-    /// Extract all nodes from the queue.
-    std::vector<BnbNode> takeAll();
-
-    /// Replace queue contents with the given nodes.
-    void replaceAll(std::vector<BnbNode> nodes);
-
     NodePolicy policy() const { return policy_; }
 
 private:
@@ -246,7 +240,6 @@ private:
         void prepareInsert();
         Int insert(const NodeKey& key);
         void erase(Int slot);
-        void clear();
         Int nextId(NodePolicy policy) const;
         Real bestBound() const;
     };
@@ -258,7 +251,6 @@ private:
 
     [[nodiscard]] static NodeKey makeKey(const BnbNode& node);
     void insertNode(BnbNode node);
-    void clear();
 
     void eraseNode(std::map<Int, StoredNode>::iterator it);
 

@@ -144,7 +144,6 @@ bool SolutionPool::submit(HeuristicSolution solution, const char* source, Int th
     }
     if (!best_ || better(sense_, solution.objective, best_->solution.objective)) {
         best_ = Entry{std::move(solution), source != nullptr ? source : "", thread_id};
-        ++update_count_;
         return true;
     }
     return false;
@@ -168,11 +167,6 @@ Real SolutionPool::bestObjective() const {
         return (sense_ == Sense::Minimize) ? kInf : -kInf;
     }
     return best_->solution.objective;
-}
-
-uint64_t SolutionPool::updateCount() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return update_count_;
 }
 
 uint64_t RestartStrategyEngine::splitmix64(uint64_t x) {

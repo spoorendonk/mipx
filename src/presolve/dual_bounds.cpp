@@ -390,18 +390,6 @@ Real DualBounds::sumUpperOrig(Index col, Real offset) const {
     return s.upper_orig_inf == 0 ? withOffset(s.upper_orig, offset) : kInf;
 }
 
-Real DualBounds::residualSumLower(Index col, Index row, Real a) const {
-    const Sum& s = sums_[col];
-    return residualOf(s.lower, s.lower_inf, a,
-                      a > 0.0 ? implVarLower(col, row) : implVarUpper(col, row), true);
-}
-
-Real DualBounds::residualSumUpper(Index col, Index row, Real a) const {
-    const Sum& s = sums_[col];
-    return residualOf(s.upper, s.upper_inf, a,
-                      a > 0.0 ? implVarUpper(col, row) : implVarLower(col, row), false);
-}
-
 Real DualBounds::residualSumLowerOrig(Index col, Index row, Real a) const {
     const Sum& s = sums_[col];
     return residualOf(s.lower_orig, s.lower_orig_inf, a,

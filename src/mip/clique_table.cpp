@@ -10,12 +10,6 @@ void CliqueTable::build(const LpProblem& problem, const ConflictGraph& graph,
                         std::span<const Clique> known) {
     num_cols_ = problem.num_cols;
     cliques_.clear();
-    // The table's binaries are the graph's, so the two always agree on which
-    // columns count.
-    binary_.assign(static_cast<std::size_t>(num_cols_), false);
-    for (Index j = 0; j < num_cols_; ++j) {
-        binary_[static_cast<std::size_t>(j)] = graph.isBinary(j);
-    }
     // Literal id space: 2 * num_cols (one for each polarity of each column).
     lit_to_cliques_.assign(2 * num_cols_, {});
     num_literals_ = 0;
@@ -407,123 +401,10 @@ Int CliqueTable::separateCliqueCover(const LpProblem& problem, std::span<const R
     return accepted;
 }
 
-std::vector<Clique> CliqueTable::findObjectiveCliques(const LpProblem& problem,
-                                                      const ConflictGraph& graph) const {
-    std::vector<Clique> result;
-
-    // Identify binary variables with positive objective coefficients
-    // (for minimization). If they conflict pairwise, they form an
-    // objective clique.
-    struct ObjBin {
-        Index col;
-        Real obj_coeff;
-    };
-    std::vector<ObjBin> pos_obj_bins;
-    for (Index j = 0; j < problem.num_cols; ++j) {
-        if (!graph.isBinary(j))
-            continue;
-        Real c = (problem.sense == Sense::Minimize) ? problem.obj[j] : -problem.obj[j];
-        if (c > 1e-9) {
-            pos_obj_bins.push_back({j, c});
-        }
-    }
-
-    if (pos_obj_bins.size() < 2)
-        return result;
-
-    // Sort by objective coefficient descending for greedy clique building.
-    std::sort(pos_obj_bins.begin(), pos_obj_bins.end(),
-              [](const ObjBin& a, const ObjBin& b) { return a.obj_coeff > b.obj_coeff; });
-
-    // Greedy: try to build a maximal clique from high-cost binaries.
-    Clique clique;
-    clique.literals.push_back({pos_obj_bins[0].col, false});
-
-    for (Index i = 1; i < static_cast<Index>(pos_obj_bins.size()); ++i) {
-        Literal candidate = {pos_obj_bins[i].col, false};
-        bool conflicts_all = true;
-        for (const auto& lit : clique.literals) {
-            if (!graph.conflicts(lit, candidate)) {
-                conflicts_all = false;
-                break;
-            }
-        }
-        if (conflicts_all) {
-            clique.literals.push_back(candidate);
-        }
-    }
-
-    if (clique.literals.size() >= 2) {
-        result.push_back(std::move(clique));
-    }
-
-    return result;
-}
-
-std::vector<Clique> CliqueTable::cliquePartition(std::span<const Real> primals,
-                                                 const LpProblem& problem) const {
-    std::vector<Clique> partition;
-
-    // Collect fractional binary variables.
-    struct FracBin {
-        Index col;
-        Real frac;
-    };
-    std::vector<FracBin> frac_bins;
-    for (Index j = 0; j < problem.num_cols; ++j) {
-        if (j >= num_cols_ || !binary_[static_cast<std::size_t>(j)])
-            continue;
-        if (j >= static_cast<Index>(primals.size()))
-            continue;
-        Real val = primals[j];
-        Real frac = val - std::floor(val);
-        if (frac > 1e-6 && frac < 1.0 - 1e-6) {
-            frac_bins.push_back({j, frac});
-        }
-    }
-
-    if (frac_bins.empty())
-        return partition;
-
-    // Greedy: assign each fractional binary to the first clique that
-    // contains it, or start a new singleton "clique".
-    std::vector<bool> assigned(problem.num_cols, false);
-
-    for (const auto& clq : cliques_) {
-        Clique cover;
-        for (const auto& lit : clq.literals) {
-            if (lit.var >= 0 && lit.var < problem.num_cols && !assigned[lit.var] &&
-                !lit.complemented) {
-                // Check if this variable is fractional.
-                if (lit.var < static_cast<Index>(primals.size())) {
-                    Real val = primals[lit.var];
-                    Real frac = val - std::floor(val);
-                    if (frac > 1e-6 && frac < 1.0 - 1e-6) {
-                        cover.literals.push_back(lit);
-                        assigned[lit.var] = true;
-                    }
-                }
-            }
-        }
-        if (cover.literals.size() >= 2) {
-            partition.push_back(std::move(cover));
-        }
-    }
-
-    return partition;
-}
-
 bool CliqueTable::propagate(std::span<const Real> lower, std::span<const Real> upper,
                             std::vector<BoundUpdate>& updates, PropagationFailure* failure) const {
     Index next = 0;
     return propagateImpl(lower, upper, updates, failure, nullptr, next);
-}
-
-bool CliqueTable::propagateWithBudget(std::span<const Real> lower, std::span<const Real> upper,
-                                      std::vector<BoundUpdate>& updates,
-                                      PropagationFailure* failure, Int& visits_left,
-                                      Index& next) const {
-    return propagateImpl(lower, upper, updates, failure, &visits_left, next);
 }
 
 bool CliqueTable::propagateImpl(std::span<const Real> lower, std::span<const Real> upper,
@@ -668,42 +549,6 @@ bool CliqueTable::propagateImpl(std::span<const Real> lower, std::span<const Rea
     }
 
     return true;
-}
-
-std::vector<CliqueTable::Substitution> CliqueTable::findSubstitutions(
-    const LpProblem& problem) const {
-    std::vector<Substitution> result;
-
-    // Look for 2-cliques that are equalities: x_i + x_j = 1.
-    // This means x_i = 1 - x_j, so we can substitute.
-    for (const auto& clq : cliques_) {
-        if (!clq.is_equality)
-            continue;
-        if (clq.literals.size() != 2)
-            continue;
-
-        const auto& a = clq.literals[0];
-        const auto& b = clq.literals[1];
-
-        // For the substitution to be valid, both must be non-complemented
-        // binary variables.
-        if (a.var < 0 || a.var >= problem.num_cols)
-            continue;
-        if (b.var < 0 || b.var >= problem.num_cols)
-            continue;
-
-        // x_a + x_b = 1 => x_a = 1 - x_b (or vice versa).
-        // Eliminate the variable with the higher index.
-        if (a.var > b.var) {
-            bool comp = !(a.complemented ^ b.complemented);
-            result.push_back({a.var, b.var, comp});
-        } else {
-            bool comp = !(a.complemented ^ b.complemented);
-            result.push_back({b.var, a.var, comp});
-        }
-    }
-
-    return result;
 }
 
 void CliqueTable::extendClique(Clique& clique, const ConflictGraph& graph,

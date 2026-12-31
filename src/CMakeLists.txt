@@ -42,7 +42,6 @@ add_library(mipx STATIC
     mip/clique_propagation.cpp
     mip/clique_table.cpp
     mip/node_queue.cpp
-    mip/automorphism.cpp
     mip/branching.cpp
     mip/reduced_cost_fixer.cpp
     mip/root_cutoff_feedback.cpp
@@ -56,12 +55,9 @@ add_library(mipx STATIC
     mip/lurking_bounds.cpp
     mip/sub_mip.cpp
     mip/conflict_ray.cpp
-    mip/orbital_fixing.cpp
     mip/orbital_fixing_propagator.cpp
     mip/orbitopal_fixing_propagator.cpp
     mip/symmetry_fixing.cpp
-    mip/schreier_sims.cpp
-    mip/symbreak.cpp
     mip/symmetry_detection.cpp
     heuristics/rounding.cpp
     heuristics/diving.cpp

@@ -73,18 +73,6 @@ public:
     Int separateCliqueCover(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
                             Real min_violation = 1e-5, Int max_cuts = 50) const;
 
-    /// Get objective cliques from 0-1 knapsack analysis of the objective.
-    /// These identify sets of variables where at most one should be 1
-    /// based on objective function structure.
-    [[nodiscard]] std::vector<Clique> findObjectiveCliques(const LpProblem& problem,
-                                                           const ConflictGraph& graph) const;
-
-    /// Clique partitioning for branching: partition binary variables into
-    /// clique covers. Returns a vector of cliques covering the fractional
-    /// binary variables.
-    [[nodiscard]] std::vector<Clique> cliquePartition(std::span<const Real> primals,
-                                                      const LpProblem& problem) const;
-
     /// Propagate cliques: if a literal in a clique is fixed to 1,
     /// fix all other literals to 0. Returns false if infeasibility detected.
     /// Outputs the (col, new_lower, new_upper) tuples for tightened variables.
@@ -104,23 +92,6 @@ public:
     };
     bool propagate(std::span<const Real> lower, std::span<const Real> upper,
                    std::vector<BoundUpdate>& updates, PropagationFailure* failure = nullptr) const;
-
-    /// Scan at most one sweep, charging one visit per clique and advancing next.
-    bool propagateWithBudget(std::span<const Real> lower, std::span<const Real> upper,
-                             std::vector<BoundUpdate>& updates, PropagationFailure* failure,
-                             Int& visits_left, Index& next) const;
-
-    /// Clique substitutions in presolve: identify variables that can be
-    /// eliminated via clique structure. Returns pairs (eliminated_var,
-    /// substitute_var) where eliminated_var = 1 - substitute_var within a
-    /// 2-clique.
-    struct Substitution {
-        Index eliminated;
-        Index substitute;
-        bool complement;  // eliminated = complement ? (1 - substitute)
-                          //                         : substitute
-    };
-    [[nodiscard]] std::vector<Substitution> findSubstitutions(const LpProblem& problem) const;
 
 private:
     friend class DomainPropagator;
@@ -161,10 +132,6 @@ private:
 
     /// Number of original binary variables (for sizing lit_to_cliques_).
     Index num_cols_ = 0;
-
-    /// Per column: whether the graph the table was built from tracks it as
-    /// binary.
-    std::vector<bool> binary_;
 
     std::int64_t num_literals_ = 0;
     bool limited_ = true;

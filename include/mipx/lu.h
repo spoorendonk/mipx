@@ -506,9 +506,6 @@ private:
     /// cache of an Index array; newMarkEpoch() clears them when the id wraps.
     using MarkEpoch = uint16_t;
 
-    /// Apply Forrest-Tomlin update etas forward (dense x).
-    void applyFT(std::span<Real> x) const;
-
     /// Apply Forrest-Tomlin update etas in reverse (dense x).
     void applyFTTranspose(std::span<Real> x) const;
 
