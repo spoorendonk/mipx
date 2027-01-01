@@ -195,6 +195,16 @@ turn on.
   12.18 against 12.45 %, a difference that rests on three models and is smaller
   than the one between main's own two copies. gsvm2rl3 takes 1.4 times as long on
   both of its copies, with 24 % of its work in these sub-MIPs.
+- **The tree's sub-MIPs have an LP allowance of their own** (#1199,
+  `--submip-rins-own-allowance`), where HiGHS has one account for them and the
+  root's. It acts at one thread only, as these sub-MIPs do. On 45 pool models,
+  two copies each, 120 s: a mean gap of 14.00 against 14.24 %, 6 models better
+  and 1 worse, 53 against 52 runs solved. The time ratio, 1.013, hung on one
+  copy, so the 24 models drawn as solved got four more copies each, under a rule
+  set before they ran: 1.009 over all six, with a standard error of 1.4 %. Where
+  the nodes stay the same the extra calls cost 2.6 %. One call can take the rest
+  of the time limit (proteindesign122trx11p8). `--submip-rins-iteration-limit`
+  ends it, but with that on too the gain in the gap rests on pw-myciel4 alone.
 - **Sub-MIPs have a whole solve's defaults** (#1094,
   `--submip-defaults-share 0.01`), all but the tableau cuts, #1108's four, a
   clique table above 2000 binaries, the root restart, the cut LPs' cost

@@ -604,7 +604,7 @@ public:
     [[nodiscard]] bool getSubMipRinsEnabled() const { return submip_rins_enabled_; }
     /// Hold RINS in the solve's own tree to its LP iteration budget without the
     /// root sub-MIPs' iterations, in what it used and in the total (#967). They
-    /// keep their own limit. Off by default. Deviation: HiGHS has one account for
+    /// keep their own limit. On by default. Deviation: HiGHS has one account for
     /// them all, where the root sub-MIPs alone can keep RINS out of the tree.
     void setSubMipRinsOwnAllowance(bool enabled) { submip_rins_own_allowance_ = enabled; }
     [[nodiscard]] bool getSubMipRinsOwnAllowance() const { return submip_rins_own_allowance_; }
@@ -2398,9 +2398,9 @@ private:
     Int root_submip_level_ = 0;
     // On: smaller gaps on the #869 panel and 40 fresh models, in the same time (#940).
     bool submip_rins_enabled_ = true;
-    // Off: better points on the 25 models it is for, but larger gaps on fresh ones (#967).
-    bool submip_rins_own_allowance_ = false;
-    // Off: with the own allowance, fresh models' gaps moved by noise only (#971).
+    // On: smaller gaps on the pool, 6 models better and 1 worse (#1199).
+    bool submip_rins_own_allowance_ = true;
+    // Off: with the own allowance, a larger mean gap than with that alone (#1199).
     bool submip_rins_iteration_limit_ = false;
     // On: better points on lot sizing, and no harm shown on the pool (#1178).
     bool submip_rows_enabled_ = true;

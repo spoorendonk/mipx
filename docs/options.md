@@ -321,7 +321,7 @@ Primal heuristics (MIP):
   --[no-]submip-rins                      RINS sub-MIPs at the nodes of a tree on one thread. Off
                                           with --no-root-submip (default on)
   --[no-]submip-rins-own-allowance        Leave the root sub-MIPs' iterations out of the limit of
-                                          --submip-rins (default off)
+                                          --submip-rins (default on)
   --[no-]submip-rins-iteration-limit      End a RINS sub-MIP once it has used up that limit (default
                                           off)
   --[no-]submip-rows                      Sub-MIPs at the nodes of a tree on one thread that free
