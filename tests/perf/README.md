@@ -656,7 +656,10 @@ older logs: capa-10000-50x400 and capb-5000-50x200 split, capc-5750-50x200,
 capc-5750-50x400, capc-6500-50x400, capc-6500-100x400 and capc-7250-50x200 single.
 It was also judged on a copy of capb-6000-100x400 split, which is in no part. That
 model, and capa-12000-100x400 and capb-6000-100x400 single, in no part either, were
-compared before the rule was set.
+compared before the rule was set. #1188 read all of it once more, mipx at 46565d24 and
+at f3c7b37d and HiGHS, as a reading: no default was judged on it. The logs of its
+`jobshop` and `landing` models, and of capa-8000-100x1000 split, were then read for what
+to change next.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.
