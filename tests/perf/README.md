@@ -663,6 +663,10 @@ to change next. #1190 (rows and clauses in turn before a node's LP) was judged o
 job shops that are in no part: la13-8, la04-9, la18-7, la20-8, abz5-10 and ft10-10. It
 was tried first on la05-8, la07-9, orb05-7 and orb08-7, which are in no part either and
 had been read, with orb04-8 and orb09-8, to compare mipx at the same two commits.
+Whether it goes on by default is judged on one permuted copy each of ten models of
+`time`, beside 16 of the pool: capb-5000-50x200 split and capc-7250-50x200 single of
+`location`, landing-5-20-r3 and landing-10-30-r3, assign-b-5-200 and assign-c-5-100,
+c57 and r04.7, both weak, of `netdesign`, and data-358 and data-632 of `lotsize`.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.
