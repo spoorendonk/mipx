@@ -900,6 +900,15 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions parallel_cols = o;
     parallel_cols.enable_parallel_cols = true;
     cases.push_back({"parallel columns (opt-in)", parallel_cols, false});
+    // Drops no point of the sums, but the audit asks for each column's own
+    // value, and postsolve returns one split of a sum.
+    PresolveOptions parallel_integer_cols = o;
+    parallel_integer_cols.enable_parallel_integer_cols = true;
+    cases.push_back({"parallel integer columns (opt-in)", parallel_integer_cols, false});
+    PresolveOptions parallel_integer_mip = PresolveOptions::mip();
+    parallel_integer_mip.enable_parallel_integer_cols = true;
+    cases.push_back(
+        {"parallel integer columns (opt-in), MIP defaults", parallel_integer_mip, false});
     PresolveOptions free_cols = o;
     free_cols.enable_free_col_substitution = true;
     cases.push_back({"free column substitution (opt-in)", free_cols});
@@ -1023,6 +1032,7 @@ std::vector<PresolveCase> presolveCases() {
     all_late.enable_late_rounds = true;
     cases.push_back({"late rounds (opt-in), all that projects", all_late, true, 1});
     all.enable_parallel_cols = true;
+    all.enable_parallel_integer_cols = true;
     all.enable_single_equation_dual_fixing = true;
     all.enable_dominated_columns = true;
     all.enable_pairwise_dominated_columns = true;
@@ -1073,6 +1083,8 @@ std::vector<PresolveReduction> presolveReductions() {
          [](const PresolveOptions& o) { return o.enable_mip_opposing_rows; }},
         {"parallel columns", &PresolveStats::parallel_col_changes,
          [](const PresolveOptions& o) { return o.enable_parallel_cols; }},
+        {"parallel integer columns", &PresolveStats::parallel_integer_col_changes,
+         [](const PresolveOptions& o) { return o.enable_parallel_integer_cols; }},
         {"free column substitution", &PresolveStats::free_col_substitution_changes,
          [](const PresolveOptions& o) { return o.enable_free_col_substitution; }},
         {"aggregator", &PresolveStats::aggregator_changes,

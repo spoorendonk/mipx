@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -2039,6 +2040,463 @@ TEST_CASE("Presolve: parallel columns are left alone when off or integer", "[pre
         presolver.presolve(lp);
         CHECK(presolver.stats().parallel_col_changes == 0);
     }
+}
+
+namespace {
+
+PresolveOptions withParallelIntegerCols(PresolveOptions options = narrowOptions()) {
+    options.enable_parallel_integer_cols = true;
+    return options;
+}
+
+/// Integer columns x_j in [0, upper[j]] with the entry a[j] in both rows and
+/// the cost c[j], and continuous z and w in [0, 10] that keep the two rows
+/// apart and either from being redundant. With m the middle of sum(a x):
+///   sum(a x) + 1.3 z - 0.7 w <= m + 0.4,  sum(a x) - 0.9 z + 1.7 w >= m - 0.3.
+LpProblem parallelIntegerModel(const std::vector<Real>& a, const std::vector<Real>& c,
+                               const std::vector<Real>& upper) {
+    LpProblem lp;
+    lp.name = "parallel_integer_cols";
+    lp.sense = Sense::Minimize;
+    const auto n = static_cast<Index>(a.size());
+    lp.num_cols = n + 2;
+    lp.obj = c;
+    lp.obj.insert(lp.obj.end(), {0.3, 0.2});
+    lp.col_lower.assign(a.size() + 2, 0.0);
+    lp.col_upper = upper;
+    lp.col_upper.insert(lp.col_upper.end(), {10.0, 10.0});
+    lp.col_type.assign(a.size(), VarType::Integer);
+    lp.col_type.insert(lp.col_type.end(), 2, VarType::Continuous);
+    std::vector<Triplet> trips = {{0, n, 1.3}, {0, n + 1, -0.7}, {1, n, -0.9}, {1, n + 1, 1.7}};
+    Real middle = 0.0;
+    for (Index j = 0; j < n; ++j) {
+        const auto k = static_cast<std::size_t>(j);
+        lp.col_names.push_back("x" + std::to_string(j));
+        trips.push_back({0, j, a[k]});
+        trips.push_back({1, j, a[k]});
+        middle += a[k] * upper[k] / 2.0;
+    }
+    lp.col_names.insert(lp.col_names.end(), {"z", "w"});
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, middle - 0.3};
+    lp.row_upper = {middle + 0.4, kInf};
+    lp.row_names = {"r0", "r1"};
+    lp.matrix = SparseMatrix(2, n + 2, std::move(trips));
+    return lp;
+}
+
+/// The integer columns merged away in parallelIntegerModel(a, c, upper).
+Index parallelIntegerMerges(const std::vector<Real>& a, const std::vector<Real>& c,
+                            const std::vector<Real>& upper) {
+    Presolver presolver;
+    presolver.setOptions(withParallelIntegerCols());
+    presolver.presolve(parallelIntegerModel(a, c, upper));
+    return presolver.stats().parallel_integer_col_changes;
+}
+
+/// Calls `visit` on every whole point within the bounds, all finite, that
+/// meets the rows.
+void forEachIntegerPoint(const LpProblem& lp,
+                         const std::function<void(const std::vector<Real>&)>& visit) {
+    std::vector<Real> x = lp.col_lower;
+    while (true) {
+        std::vector<Real> activity(static_cast<std::size_t>(lp.num_rows), 0.0);
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            const auto col = lp.matrix.col(j);
+            for (Index k = 0; k < col.size(); ++k) {
+                activity[static_cast<std::size_t>(col.indices[k])] += col.values[k] * x[j];
+            }
+        }
+        bool feasible = true;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            feasible = feasible && activity[i] >= lp.row_lower[i] - 1e-7 &&
+                       activity[i] <= lp.row_upper[i] + 1e-7;
+        }
+        if (feasible) {
+            visit(x);
+        }
+        Index j = 0;
+        while (j < lp.num_cols && x[j] + 1.0 > lp.col_upper[j]) {
+            x[j] = lp.col_lower[j];
+            ++j;
+        }
+        if (j == lp.num_cols) {
+            return;
+        }
+        x[j] += 1.0;
+    }
+}
+
+/// A random integer model of a few columns and their multiples, all bounds
+/// finite. `model` is its number: on even ones binaries are only repeated.
+LpProblem randomParallelIntegerModel(std::mt19937& rng, int model) {
+    const auto pick = [&](int lo, int hi) {
+        return static_cast<Real>(std::uniform_int_distribution<int>(lo, hi)(rng));
+    };
+    constexpr std::array<Real, 8> kFactors = {1, 1, 1, 2, 2, 3, -1, -2};
+    const auto bases = static_cast<Index>(pick(2, 3));
+    const auto copies = static_cast<Index>(pick(1, 3));
+    LpProblem lp;
+    lp.num_rows = static_cast<Index>(pick(2, 4));
+    lp.sense = pick(0, 1) == 0.0 ? Sense::Minimize : Sense::Maximize;
+    std::vector<Triplet> trips;
+    std::vector<Real> middle(static_cast<std::size_t>(lp.num_rows), 0.0);
+    const bool binary = pick(0, 2) > 0.0;
+    for (Index b = 0; b < bases; ++b) {
+        std::vector<Real> entries;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            entries.push_back(binary && pick(0, 1) > 0.0 ? 1.0 : pick(-2, 3));
+        }
+        const Real cost = pick(-3, 3);
+        for (Index k = 0; k < (b < 2 ? copies : 1); ++k) {
+            const Real s =
+                binary && model % 2 == 0 ? 1.0 : kFactors[static_cast<std::size_t>(pick(0, 7))];
+            const Real lower = binary ? 0.0 : pick(-1, 1);
+            const Real upper = binary ? 1.0 : lower + pick(1, 2);
+            for (Index i = 0; i < lp.num_rows; ++i) {
+                const Real a = s * entries[static_cast<std::size_t>(i)];
+                if (a != 0.0) {
+                    trips.push_back({i, lp.num_cols, a});
+                    middle[static_cast<std::size_t>(i)] += a * (lower + upper) / 2.0;
+                }
+            }
+            lp.obj.push_back(s * cost);
+            lp.col_lower.push_back(lower);
+            lp.col_upper.push_back(upper);
+            lp.col_type.push_back(binary ? VarType::Binary : VarType::Integer);
+            lp.col_names.push_back("x" + std::to_string(lp.num_cols));
+            ++lp.num_cols;
+        }
+    }
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const Real side = std::floor(middle[static_cast<std::size_t>(i)]) + pick(-1, 1);
+        const bool below = pick(0, 1) > 0.0;
+        lp.row_lower.push_back(below ? -kInf : side);
+        lp.row_upper.push_back(below ? side : pick(0, 2) == 0.0 ? side : kInf);
+        lp.row_names.push_back("r" + std::to_string(i));
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: every whole value of a merged integer column splits back", "[presolve]") {
+    // x0 in [kl, ku], x1 in [rl, ru], y = x0 + s x1, for every s the range of
+    // x0 allows.
+    for (const auto& [kl, ku, rl, ru] :
+         {std::array{0.0, 1.0, 0.0, 1.0}, std::array{-2.0, 1.0, -1.0, 3.0},
+          std::array{3.0, 7.0, -4.0, -2.0}, std::array{0.0, 0.0, 0.0, 5.0}}) {
+        for (Real size = 1.0; size <= ku - kl + 1.0; size += 1.0) {
+            for (const Real s : {size, -size}) {
+                INFO("x0 in [" << kl << ", " << ku << "], x1 in [" << rl << ", " << ru
+                               << "], s = " << s);
+                PostsolveStack stack;
+                stack.push(PostsolveParallelCol{0, 1, s, kl, ku, rl, ru, true});
+                const Real low = kl + std::min(s * rl, s * ru);
+                const Real high = ku + std::max(s * rl, s * ru);
+                for (Real y = low; y <= high; y += 1.0) {
+                    INFO("y = " << y);
+                    const auto x = stack.postsolve({y}, {0}, 2);
+                    CHECK(x[0] == std::round(x[0]));
+                    CHECK(x[1] == std::round(x[1]));
+                    CHECK((x[0] >= kl && x[0] <= ku));
+                    CHECK((x[1] >= rl && x[1] <= ru));
+                    CHECK(x[0] + s * x[1] == y);
+                    // Whole only to the solver's tolerance: x1 is whole, and x0
+                    // keeps what y is off by, so the rows see the same y.
+                    for (const Real off : {1e-7, -1e-7}) {
+                        const auto near = stack.postsolve({y + off}, {0}, 2);
+                        CHECK(near[1] == x[1]);
+                        CHECK_THAT(near[0], WithinAbs(x[0] + off, 1e-12));
+                    }
+                }
+                // An LP point's y splits within the bounds too.
+                for (Real y = low + 0.5; y < high; y += 1.0) {
+                    INFO("y = " << y);
+                    const auto x = stack.postsolve({y}, {0}, 2);
+                    CHECK((x[0] >= kl - 1e-12 && x[0] <= ku + 1e-12));
+                    CHECK((x[1] >= rl && x[1] <= ru));
+                    CHECK_THAT(x[0] + s * x[1], WithinAbs(y, 1e-12));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Presolve: a merged integer column with an infinite bound splits back", "[presolve]") {
+    PostsolveStack stack;
+    SECTION("kept column unbounded above") {
+        stack.push(PostsolveParallelCol{0, 1, 3.0, 0.0, kInf, 1.0, 4.0, true});
+        const auto x = stack.postsolve({20.0}, {0}, 2);
+        CHECK(x[0] == 17.0);
+        CHECK(x[1] == 1.0);
+    }
+    SECTION("removed column unbounded above") {
+        stack.push(PostsolveParallelCol{0, 1, 3.0, 0.0, 2.0, 0.0, kInf, true});
+        const auto x = stack.postsolve({20.0}, {0}, 2);
+        CHECK(x[0] == 2.0);
+        CHECK(x[1] == 6.0);
+    }
+    SECTION("both free") {
+        stack.push(PostsolveParallelCol{0, 1, -2.0, -kInf, kInf, -kInf, kInf, true});
+        const auto x = stack.postsolve({-5.0}, {0}, 2);
+        CHECK(x[0] == -5.0);
+        CHECK(x[1] == 0.0);
+    }
+}
+
+TEST_CASE("Presolve: integer columns merge where every sum splits back", "[presolve]") {
+    SECTION("identical binaries") {
+        CHECK(parallelIntegerMerges({1, 1, 1}, {-1, -1, -1}, {1, 1, 1}) == 2);
+    }
+    SECTION("identical with other bounds") {
+        CHECK(parallelIntegerMerges({1, 1}, {-1, -1}, {3, 2}) == 1);
+    }
+    SECTION("a factor of 2 fits a binary") {
+        CHECK(parallelIntegerMerges({2, 1}, {-2, -1}, {1, 1}) == 1);
+    }
+    SECTION("a negative factor") {
+        CHECK(parallelIntegerMerges({1, -2}, {-1, 2}, {1, 1}) == 1);
+    }
+    SECTION("a factor of 3 does not fit a binary") {
+        CHECK(parallelIntegerMerges({1, 3}, {-1, -3}, {1, 1}) == 0);
+    }
+    SECTION("a factor of 3 fits two merged binaries") {
+        CHECK(parallelIntegerMerges({1, 3, 1}, {-1, -3, -1}, {1, 1, 1}) == 2);
+    }
+    SECTION("powers of 2 make one column") {
+        CHECK(parallelIntegerMerges({4, 1, 2}, {-4, -1, -2}, {1, 1, 1}) == 2);
+    }
+    SECTION("no whole factor") {
+        CHECK(parallelIntegerMerges({2, 3}, {-2, -3}, {3, 3}) == 0);
+    }
+    SECTION("another cost") {
+        CHECK(parallelIntegerMerges({1, 1}, {-1, -2}, {1, 1}) == 0);
+    }
+    SECTION("an entry off the exact multiple, by what the bounds make of it") {
+        // At 4e5 the row would move by 3.6e-4.
+        CHECK(parallelIntegerMerges({1000, 1000.0000000009}, {-1, -1}, {4e5, 4e5}) == 0);
+        CHECK(parallelIntegerMerges({1000, 1000.0000000009}, {-1, -1}, {1, 1}) == 1);
+    }
+    SECTION("entries off the exact multiple add up over the merges") {
+        // Each of the others moves the row by 9e-10 at most, and 1e-9 is
+        // the limit for all of them.
+        CHECK(parallelIntegerMerges({1000, 1000.0000000009, 1000.0000000009}, {-1, -1, -1},
+                                    {2, 1, 1}) == 1);
+    }
+    SECTION("where presolve ends at its round limit") {
+        // The row x0 <= 1 goes in the one round there is.
+        LpProblem lp = parallelIntegerModel({1, 1}, {-1, -1}, {1, 1});
+        auto trips = std::vector<Triplet>{{2, 0, 1.0}};
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            const auto col = lp.matrix.col(j);
+            for (Index k = 0; k < col.size(); ++k) {
+                trips.push_back({col.indices[k], j, col.values[k]});
+            }
+        }
+        lp.num_rows = 3;
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(1.0);
+        lp.row_names.push_back("r2");
+        lp.matrix = SparseMatrix(3, lp.num_cols, std::move(trips));
+        Presolver presolver;
+        presolver.setOptions(withParallelIntegerCols());
+        presolver.setMaxRounds(1);
+        presolver.presolve(lp);
+        CHECK(presolver.stats().rows_removed == 1);
+        CHECK(presolver.stats().parallel_integer_col_changes == 1);
+    }
+    SECTION("a factor too large to divide by") {
+        for (const auto& [s, merges] : {std::pair{2e5, 1}, std::pair{2e9, 0}}) {
+            INFO("s = " << s);
+            LpProblem lp = parallelIntegerModel({1, s}, {-1, -s}, {1, 1});
+            lp.col_lower[0] = -kInf;
+            lp.col_upper[0] = 0.0;
+            lp.col_upper[1] = kInf;
+            Presolver presolver;
+            presolver.setOptions(withParallelIntegerCols());
+            presolver.presolve(lp);
+            CHECK(presolver.stats().parallel_integer_col_changes == merges);
+        }
+    }
+    SECTION("not with native SOS") {
+        LpProblem lp = parallelIntegerModel({1, 1}, {-1, -1}, {1, 1});
+        lp.native_sos1 = {{2, 3}};
+        Presolver presolver;
+        presolver.setOptions(withParallelIntegerCols());
+        presolver.presolve(lp);
+        CHECK(presolver.stats().parallel_integer_col_changes == 0);
+    }
+    SECTION("not in a proof's replay") {
+        const auto replay = presolve_detail::PresolveProof::replay(
+            parallelIntegerModel({1, 1}, {-1, -1}, {1, 1}), withParallelIntegerCols(), 20);
+        CHECK(replay.parallel_integer_col_changes == 0);
+    }
+    SECTION("off by default") {
+        Presolver presolver;
+        presolver.setOptions(PresolveOptions::mip());
+        presolver.presolve(parallelIntegerModel({1, 1, 1}, {-1, -1, -1}, {1, 1, 1}));
+        CHECK(presolver.stats().parallel_integer_col_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve: merged integer columns keep the optimum and the cliques", "[presolve]") {
+    // Random integer models of a few columns and their multiples. Every whole
+    // point of the reduced model must postsolve to a whole feasible point of
+    // the same cost, the best of them must be the optimum, and no clique
+    // handed on may cut one off.
+    std::mt19937 rng(1203);
+    Index merges = 0;
+    Index cliques = 0;
+    for (int model = 0; model < 600; ++model) {
+        INFO("model " << model);
+        const LpProblem lp = randomParallelIntegerModel(rng, model);
+        const Real sense = lp.sense == Sense::Maximize ? -1.0 : 1.0;
+        Real best = kInf;
+        forEachIntegerPoint(lp, [&](const std::vector<Real>& x) {
+            best = std::min(best, sense * objectiveAt(lp, x));
+        });
+        for (const bool mip_defaults : {false, true}) {
+            INFO("MIP defaults " << mip_defaults);
+            PresolveOptions options =
+                withParallelIntegerCols(mip_defaults ? PresolveOptions::mip() : narrowOptions());
+            options.keep_cliques = true;
+            Presolver presolver;
+            presolver.setOptions(options);
+            const LpProblem reduced = presolver.presolve(lp);
+            merges += presolver.stats().parallel_integer_col_changes;
+            if (presolver.isInfeasible()) {
+                CHECK(best == kInf);
+                continue;
+            }
+            Real reduced_best = kInf;
+            int bad_points = 0;
+            int bad_cliques = 0;
+            forEachIntegerPoint(reduced, [&](const std::vector<Real>& y) {
+                const auto x = presolver.postsolve(y);
+                bool good = true;
+                for (Index j = 0; j < lp.num_cols; ++j) {
+                    good = good && x[j] == std::round(x[j]) && x[j] >= lp.col_lower[j] &&
+                           x[j] <= lp.col_upper[j];
+                }
+                for (Index i = 0; i < lp.num_rows; ++i) {
+                    Real activity = 0.0;
+                    for (Index j = 0; j < lp.num_cols; ++j) {
+                        activity += lp.matrix.coeff(i, j) * x[j];
+                    }
+                    good = good && activity >= lp.row_lower[i] - 1e-9 &&
+                           activity <= lp.row_upper[i] + 1e-9;
+                }
+                const Real value = objectiveAt(reduced, y);
+                good = good && std::abs(value - objectiveAt(lp, x)) <= 1e-9;
+                bad_points += good ? 0 : 1;
+                reduced_best = std::min(reduced_best, sense * value);
+                for (const Clique& clique : presolver.cliques()) {
+                    Real held = 0.0;
+                    for (const Literal& literal : clique.literals) {
+                        held += literal.complemented ? 1.0 - y[literal.var] : y[literal.var];
+                    }
+                    bad_cliques += held > 1.0 || (clique.is_equality && held != 1.0) ? 1 : 0;
+                }
+            });
+            cliques += static_cast<Index>(presolver.cliques().size());
+            CHECK(bad_points == 0);
+            CHECK(bad_cliques == 0);
+            CHECK(
+                ((best == kInf && reduced_best == kInf) || std::abs(best - reduced_best) <= 1e-9));
+        }
+    }
+    CHECK(merges >= 100);
+    CHECK(cliques >= 1);
+}
+
+TEST_CASE("Presolve: points and rows map forward onto merged integer columns", "[presolve]") {
+    // Without dual reductions, every whole feasible point has an image in the
+    // reduced model, of the same cost, and it meets every row the point meets.
+    std::mt19937 rng(1204);
+    Index merges = 0;
+    Index rows_mapped = 0;
+    for (int model = 0; model < 200; ++model) {
+        INFO("model " << model);
+        const LpProblem lp = randomParallelIntegerModel(rng, model);
+        PresolveOptions options = withParallelIntegerCols();
+        options.enable_dual_fixing = false;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        // These two fix a column at its best bound, and have no switch.
+        if (presolver.isInfeasible() || presolver.stats().singleton_col_changes > 0 ||
+            presolver.stats().empty_col_changes > 0) {
+            continue;
+        }
+        merges += presolver.stats().parallel_integer_col_changes;
+        SparseRow row;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            row.indices.push_back(j);
+            row.values.push_back(std::uniform_int_distribution<int>(1, 4)(rng));
+        }
+        const auto activity = [](const SparseRow& r, const std::vector<Real>& at) {
+            Real sum = 0.0;
+            for (std::size_t k = 0; k < r.indices.size(); ++k) {
+                sum += r.values[k] * at[r.indices[k]];
+            }
+            return sum;
+        };
+        int bad_points = 0;
+        int bad_rows = 0;
+        forEachIntegerPoint(lp, [&](const std::vector<Real>& x) {
+            const auto y = presolver.mapForward(x);
+            bad_points += pointHoldsModel(reduced, y) &&
+                                  std::abs(objectiveAt(reduced, y) - objectiveAt(lp, x)) <= 1e-9
+                              ? 0
+                              : 1;
+            row.lower = activity(row, x);
+            row.upper = row.lower;
+            std::uint64_t work = 0;
+            for (const auto& mapped : presolver.mapRowsForward({&row, 1}, reduced, work)) {
+                const Real value = activity(mapped, y);
+                bad_rows += value < mapped.lower - 1e-9 || value > mapped.upper + 1e-9 ? 1 : 0;
+                ++rows_mapped;
+            }
+        });
+        CHECK(bad_points == 0);
+        CHECK(bad_rows == 0);
+    }
+    CHECK(merges >= 50);
+    CHECK(rows_mapped >= 100);
+}
+
+TEST_CASE("Presolve: a MIP solve with merged integer columns keeps the optimum", "[presolve]") {
+    std::mt19937 rng(1205);
+    Index merges = 0;
+    for (int model = 0; model < 150; ++model) {
+        INFO("model " << model);
+        const LpProblem lp = randomParallelIntegerModel(rng, model);
+        const Real sense = lp.sense == Sense::Maximize ? -1.0 : 1.0;
+        Real best = kInf;
+        forEachIntegerPoint(lp, [&](const std::vector<Real>& x) {
+            best = std::min(best, sense * objectiveAt(lp, x));
+        });
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setRootPresolveOptions(withParallelIntegerCols());
+        solver.load(lp);
+        const auto result = solver.solve();
+        Presolver presolver;
+        presolver.setOptions(solver.getRootPresolveOptions());
+        presolver.presolve(lp);
+        merges += presolver.stats().parallel_integer_col_changes;
+        if (best == kInf) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(sense * result.objective, WithinAbs(best, 1e-6));
+        CHECK(pointHoldsModel(lp, result.solution));
+        CHECK_THAT(objectiveAt(lp, result.solution), WithinAbs(result.objective, 1e-6));
+    }
+    CHECK(merges >= 50);
 }
 
 namespace {

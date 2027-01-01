@@ -135,8 +135,10 @@ PresolveProof::ReplayResult PresolveProof::replay(const LpProblem& problem,
                ? ReplayResult{}
                : ReplayResult{proof.certified_excess_,
                               prove_infeasible && proof.provesInfeasible(problem, deadline),
-                              stats.doubleton_eq_changes, stats.forcing_row_changes,
-                              stats.aggregator_changes};
+                              stats.doubleton_eq_changes,
+                              stats.forcing_row_changes,
+                              stats.aggregator_changes,
+                              stats.parallel_integer_col_changes};
 }
 
 void PresolveProof::fold(Index row, Index col) {

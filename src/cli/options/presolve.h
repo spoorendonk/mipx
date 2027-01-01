@@ -48,6 +48,8 @@ inline constexpr auto kPresolveRules = std::to_array<PresolveRule>({
      "Limit --presolve-implied-equations to rows whose gap is small in each column's units"},
     {"parallel-cols", &PresolveOptions::enable_parallel_cols,
      "Merge or fix parallel continuous columns"},
+    {"parallel-integer-cols", &PresolveOptions::enable_parallel_integer_cols,
+     "Merge identical integer columns, and those a whole factor apart (MIP)"},
     {"parallel-row-intersection", &PresolveOptions::enable_parallel_row_intersection,
      "Merge parallel rows into one on the intersection of their sides"},
     {"equation-probing", &PresolveOptions::enable_equation_probing,

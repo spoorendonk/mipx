@@ -89,10 +89,10 @@ struct PostsolveDoubletonEquality {
     Real width = 0.0;
 };
 
-/// Two continuous parallel columns of equal cost ratio, A_removed = scale *
-/// A_kept and c_removed = scale * c_kept, were merged into the kept one:
-/// y = x_kept + scale * x_removed, with y's bounds the sum of theirs (#308).
-/// Postsolve splits y back within both columns' original bounds.
+/// Two parallel columns of equal cost ratio, A_removed = scale * A_kept and
+/// c_removed = scale * c_kept, were merged into the kept one: y = x_kept +
+/// scale * x_removed, with y's bounds the sum of theirs (#308). Postsolve
+/// splits y back within both columns' original bounds.
 struct PostsolveParallelCol {
     Index kept_col;
     Index removed_col;
@@ -101,6 +101,10 @@ struct PostsolveParallelCol {
     Real kept_upper;
     Real removed_lower;
     Real removed_upper;
+    /// Both columns are integer (#1203), the scale is a whole number and the
+    /// kept column's range is at least |scale| - 1: a whole y then splits into
+    /// whole values.
+    bool integral = false;
 };
 
 /// An implied-free continuous column singleton was substituted out of its
@@ -281,6 +285,9 @@ struct PresolveStats {
     Index pairwise_dominated_col_stops = 0;
     /// Parallel continuous columns fixed (dominated) or merged (#308).
     Index parallel_col_changes = 0;
+    /// Integer columns merged into a parallel one
+    /// (enable_parallel_integer_cols, #1203).
+    Index parallel_integer_col_changes = 0;
     /// Implied-free column singletons substituted out with their row (#324).
     Index free_col_substitution_changes = 0;
     Index doubleton_eq_changes = 0;
@@ -396,6 +403,7 @@ struct PresolveStats {
     Real duplicate_row_seconds = 0.0;
     Real parallel_row_seconds = 0.0;
     Real parallel_col_seconds = 0.0;
+    Real parallel_integer_col_seconds = 0.0;
     Real free_col_substitution_seconds = 0.0;
     Real aggregator_seconds = 0.0;
     Real sparsify_seconds = 0.0;
@@ -868,6 +876,16 @@ struct PresolveOptions {
     /// enable_dual_fixing. Part of enable_extended_dual_fixing. On for a MIP,
     /// in mip().
     bool enable_zero_cost_dual_fixing = false;
+    /// Merge integer columns that are identical in every row and in cost, or
+    /// so up to a whole factor s, into one integer column y = x1 + s x2, whose
+    /// bounds are the sum of theirs (#1203). With a factor, only where x1's
+    /// range is at least |s| - 1: every whole y within the bounds then splits
+    /// back into whole values of both. Runs on a MIP only, where presolve
+    /// would otherwise end, so the other rules still see the binary columns,
+    /// and again while it merges something; not on a model with native SOS,
+    /// and not with the proof log. Off by default: merged binaries are general
+    /// integer columns to the cuts, the branching and the clique table.
+    bool enable_parallel_integer_cols = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
     /// for any method, with the rules that a MIP panel supports switched on.
@@ -1043,7 +1061,8 @@ public:
     /// so a start where it is nonbasic cannot be carried over. Such a column can
     /// still be removed in another way, such as by fixing it. It holds for the
     /// free column substitution, the aggregator and the doubleton equations, not
-    /// for the substitutions by a binary column, which only a MIP has.
+    /// for the substitutions by a binary column, which only a MIP has, nor for
+    /// the merges of parallel columns.
     /// presolve() throws std::invalid_argument when its size is another.
     void setNoSubstitution(std::vector<uint8_t> mask) { no_substitution_ = std::move(mask); }
 
@@ -1178,6 +1197,20 @@ private:
                              const std::vector<Index>& dirty_cols,
                              std::vector<uint8_t>& next_dirty_rows,
                              std::vector<uint8_t>& next_dirty_cols);
+    /// Parallel integer columns (enable_parallel_integer_cols, #1203; described
+    /// there). Returns the number of columns merged away.
+    Index mergeParallelIntegerCols(LpProblem& lp, std::vector<bool>& col_removed,
+                                   const std::vector<bool>& row_removed,
+                                   std::vector<Index>& row_active_nnz,
+                                   std::vector<Index>& col_active_nnz,
+                                   std::vector<uint8_t>& next_dirty_rows,
+                                   std::vector<uint8_t>& next_dirty_cols);
+    /// Merge `rem` into `keep` as y = x_keep + scale * x_rem: bounds, what
+    /// dropped rows rely on, and the postsolve record.
+    void mergeColumns(LpProblem& lp, Index keep, Index rem, Real scale, bool integral,
+                      std::vector<bool>& col_removed, const std::vector<bool>& row_removed,
+                      std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
+                      std::vector<uint8_t>& next_dirty_rows, std::vector<uint8_t>& next_dirty_cols);
     Index substituteFreeColSingletons(LpProblem& lp, std::vector<bool>& col_removed,
                                       std::vector<bool>& row_removed,
                                       std::vector<Index>& row_active_nnz,
@@ -1409,6 +1442,10 @@ private:
     /// Parity fixing runs at a fixpoint only while its last call tightened
     /// a bound.
     bool parity_productive_ = true;
+    /// Per column, what the integer columns merged into it may move a row or
+    /// the cost by, as their entries are not exact multiples. Empty with
+    /// enable_parallel_integer_cols off.
+    std::vector<Real> merge_move_;
     /// Pairwise dominated columns run at a fixpoint only while their last
     /// call fixed one.
     bool pairwise_domination_productive_ = true;

@@ -26,6 +26,7 @@ public:
         Index doubleton_changes = 0;
         Index forcing_changes = 0;
         Index aggregator_changes = 0;
+        Index parallel_integer_col_changes = 0;
     };
 
     /// With `use_integrality`, every bound of an integer column is rounded

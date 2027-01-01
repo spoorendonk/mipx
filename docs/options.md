@@ -90,6 +90,8 @@ Presolve:
                                           Limit --presolve-implied-equations to rows whose gap is
                                           small in each column's units (default on)
   --[no-]presolve-parallel-cols           Merge or fix parallel continuous columns (default off)
+  --[no-]presolve-parallel-integer-cols   Merge identical integer columns, and those a whole factor
+                                          apart (MIP) (default off)
   --[no-]presolve-parallel-row-intersection
                                           Merge parallel rows into one on the intersection of their
                                           sides (default off)

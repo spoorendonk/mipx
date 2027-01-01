@@ -87,6 +87,7 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -639,6 +640,8 @@ constexpr PresolveRuleStat kRuleStats[] = {
     {"mip_opposing_row", &PresolveStats::mip_opposing_row_changes,
      &PresolveStats::mip_opposing_row_seconds},
     {"parallel_col", &PresolveStats::parallel_col_changes, &PresolveStats::parallel_col_seconds},
+    {"parallel_integer_col", &PresolveStats::parallel_integer_col_changes,
+     &PresolveStats::parallel_integer_col_seconds},
     {"implied_equation", &PresolveStats::implied_equation_changes,
      &PresolveStats::implied_equation_seconds},
     {"dual_implied_equation", &PresolveStats::dual_implied_equation_changes,
@@ -802,15 +805,29 @@ std::vector<Real> PostsolveStack::postsolve(const std::vector<Real>& presolved_s
                     const Real s = op.scale;
                     Real lo = op.removed_lower;
                     Real hi = op.removed_upper;
+                    // Of integer columns, a y that is whole to the solver's
+                    // tolerance is split as that whole number, and what it is
+                    // off by stays on x_kept, so no row moves. Any other y, an
+                    // LP point's, is split as a continuous one.
+                    constexpr Real kWholeTol = 1e-6;
+                    const bool whole = op.integral && std::abs(y - std::round(y)) <= kWholeTol;
+                    const Real split = whole ? std::round(y) : y;
                     // x_kept = y - s * x_removed in [kept_lower, kept_upper].
-                    const Real from_upper = (y - op.kept_upper) / s;
-                    const Real from_lower = (y - op.kept_lower) / s;
+                    const Real from_upper = (split - op.kept_upper) / s;
+                    const Real from_lower = (split - op.kept_lower) / s;
                     if (s > 0.0) {
                         lo = std::max(lo, from_upper);
                         hi = std::min(hi, from_lower);
                     } else {
                         lo = std::max(lo, from_lower);
                         hi = std::min(hi, from_upper);
+                    }
+                    if (whole) {
+                        // The ends are multiples of 1 / |s|: this absorbs the
+                        // division's rounding alone.
+                        constexpr Real kDivisionTol = 1e-9;
+                        lo = std::ceil(lo - kDivisionTol);
+                        hi = std::floor(hi + kDivisionTol);
                     }
                     // A finite end, so the point is a vertex where it can be;
                     // rounding may cross lo and hi by a hair, lo then wins.
@@ -6602,6 +6619,27 @@ bool colsHaveScaledPattern(const PresolveMatrix& m, Index c1, Index c2,
     }
 }
 
+/// The largest |A_c2 - scale * A_c1| over the active rows, of two columns
+/// that colsHaveScaledPattern takes.
+Real scaledPatternError(const PresolveMatrix& m, Index c1, Index c2,
+                        const std::vector<bool>& row_removed, Real scale) {
+    const auto a = m.col(c1);
+    const auto b = m.col(c2);
+    auto p = a.begin();
+    auto q = b.begin();
+    Real error = 0.0;
+    while (true) {
+        skipRemoved(p, a.end(), row_removed);
+        skipRemoved(q, b.end(), row_removed);
+        if (p == a.end() || q == b.end()) {
+            return error;
+        }
+        error = std::max(error, std::abs((*q).value - scale * (*p).value));
+        ++p;
+        ++q;
+    }
+}
+
 }  // namespace
 
 Index Presolver::removeParallelCols(LpProblem& lp, std::vector<bool>& col_removed,
@@ -6779,32 +6817,179 @@ Index Presolver::removeParallelCols(LpProblem& lp, std::vector<bool>& col_remove
                 head = i;
                 continue;
             }
-            const Real kl = lp.col_lower[keep];
-            const Real ku = lp.col_upper[keep];
-            const Real rl = lp.col_lower[rem];
-            const Real ru = lp.col_upper[rem];
-            postsolve_stack_.push(PostsolveParallelCol{keep, rem, s, kl, ku, rl, ru});
-            const Real add_lower = s > 0.0 ? s * rl : s * ru;
-            const Real add_upper = s > 0.0 ? s * ru : s * rl;
-            lp.col_lower[keep] = kl + add_lower;
-            lp.col_upper[keep] = ku + add_upper;
-            // Postsolve clamps x_rem to its bounds, so a y outside its own
-            // leaves the excess on x_keep and the rows dropped into it: their
-            // bounds move with the column's (#863).
-            for (Index k = last_dropped_row_[keep]; k >= 0; k = dropped_rows_[k].previous) {
-                dropped_rows_[k].lower += add_lower;
-                dropped_rows_[k].upper += add_upper;
-            }
-            relied_lower_[keep] += add_lower;
-            relied_upper_[keep] += add_upper;
-            // So a later crossing adds to x_keep's own, and x_rem's is not
-            // carried over: times a large s it would pass kTol alone (#1025).
-            removeActiveColumn(*work_, rem, col_removed, row_removed, row_active_nnz,
-                               col_active_nnz, next_dirty_rows, next_dirty_cols);
-            next_dirty_cols[keep] = 1;
+            mergeColumns(lp, keep, rem, s, /*integral=*/false, col_removed, row_removed,
+                         row_active_nnz, col_active_nnz, next_dirty_rows, next_dirty_cols);
             ++changes;
-            ++stats_.vars_removed;
         }
+    }
+    return changes;
+}
+
+void Presolver::mergeColumns(LpProblem& lp, Index keep, Index rem, Real scale, bool integral,
+                             std::vector<bool>& col_removed, const std::vector<bool>& row_removed,
+                             std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
+                             std::vector<uint8_t>& next_dirty_rows,
+                             std::vector<uint8_t>& next_dirty_cols) {
+    const Real kl = lp.col_lower[keep];
+    const Real ku = lp.col_upper[keep];
+    const Real rl = lp.col_lower[rem];
+    const Real ru = lp.col_upper[rem];
+    postsolve_stack_.push(PostsolveParallelCol{keep, rem, scale, kl, ku, rl, ru, integral});
+    const Real add_lower = scale > 0.0 ? scale * rl : scale * ru;
+    const Real add_upper = scale > 0.0 ? scale * ru : scale * rl;
+    lp.col_lower[keep] = kl + add_lower;
+    lp.col_upper[keep] = ku + add_upper;
+    // Postsolve clamps x_rem to its bounds, so a y outside its own
+    // leaves the excess on x_keep and the rows dropped into it: their
+    // bounds move with the column's (#863).
+    for (Index k = last_dropped_row_[keep]; k >= 0; k = dropped_rows_[k].previous) {
+        dropped_rows_[k].lower += add_lower;
+        dropped_rows_[k].upper += add_upper;
+    }
+    relied_lower_[keep] += add_lower;
+    relied_upper_[keep] += add_upper;
+    // So a later crossing adds to x_keep's own, and x_rem's is not
+    // carried over: times a large s it would pass kTol alone (#1025).
+    removeActiveColumn(*work_, rem, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                       next_dirty_rows, next_dirty_cols);
+    next_dirty_cols[keep] = 1;
+    ++stats_.vars_removed;
+}
+
+Index Presolver::mergeParallelIntegerCols(LpProblem& lp, std::vector<bool>& col_removed,
+                                          const std::vector<bool>& row_removed,
+                                          std::vector<Index>& row_active_nnz,
+                                          std::vector<Index>& col_active_nnz,
+                                          std::vector<uint8_t>& next_dirty_rows,
+                                          std::vector<uint8_t>& next_dirty_cols) {
+    // Integer columns with A_rem = s A_keep and c_rem = s c_keep for a whole
+    // s enter every row and the cost through y = x_keep + s x_rem alone. For
+    // a whole y within the summed bounds, the x_rem that leave x_keep within
+    // its own are those in an interval of length range(x_keep) / |s|, cut to
+    // x_rem's bounds. Over the whole x_rem in their bounds, the y they reach
+    // are runs of range(x_keep) + 1 whole numbers, |s| apart, so no y between
+    // them is missed exactly when range(x_keep) >= |s| - 1.
+
+    // Merged bounds and factors stay below this, so postsolve's division by
+    // s tells the multiples of 1 / |s| apart.
+    constexpr Real kMaxMergedBound = 1e6;
+    // What the merges into one column may move a row or the cost by together,
+    // where an entry is not the exact multiple: each the error times the
+    // largest |x_rem|. An unbounded x_rem takes exact multiples only.
+    constexpr Real kMaxMove = 1e-9;
+    // Ratios looked at in one call. Only many columns of one pattern and cost
+    // ratio, none a small multiple of another, take more than a few each.
+    constexpr std::int64_t kMaxRatios = 10'000'000;
+    struct Member {
+        uint64_t hash;
+        Index col;
+        Real a;  ///< First active coefficient.
+        Real r;  ///< Cost per unit of a * x.
+    };
+    // A finite bound is whole and small, or the column is left alone.
+    const auto usable = [](Real bound) {
+        return std::isinf(bound) ||
+               (std::abs(bound) <= kMaxMergedBound && bound == std::round(bound));
+    };
+    std::vector<Member> all;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        if (col_removed[j] || isSosMember(j) || col_active_nnz[j] == 0 ||
+            (lp.col_type[j] != VarType::Integer && lp.col_type[j] != VarType::Binary) ||
+            lp.col_lower[j] > lp.col_upper[j] || !usable(lp.col_lower[j]) ||
+            !usable(lp.col_upper[j])) {
+            continue;
+        }
+        Real a = 0.0;
+        const uint64_t h = colPatternHash(*work_, j, row_removed, a);
+        if (a != 0.0) {
+            all.push_back({h, j, a, lp.obj[j] / a});
+        }
+    }
+    // Buckets of one pattern, in order of the cost ratio.
+    std::ranges::sort(all, [](const Member& p, const Member& q) {
+        return std::tie(p.hash, p.r, p.col) < std::tie(q.hash, q.r, q.col);
+    });
+    // A hair wider than the cost test below, which decides.
+    const auto same_group = [](const Member& p, const Member& q) {
+        return p.hash == q.hash &&
+               std::abs(p.r - q.r) <= 1e-11 * std::max({1.0, std::abs(p.r), std::abs(q.r)});
+    };
+
+    Index changes = 0;
+    std::int64_t ratios = 0;
+    std::vector<std::uint8_t> merged(static_cast<std::size_t>(lp.num_cols), 0);
+    for (std::size_t begin = 0, end = 0; begin < all.size(); begin = end) {
+        end = begin + 1;
+        while (end < all.size() && same_group(all[end - 1], all[end])) {
+            ++end;
+        }
+        // The least |a| first: each column not merged yet takes in the
+        // multiples of it that follow.
+        const std::span<Member> group(all.data() + begin, end - begin);
+        std::ranges::sort(group, [](const Member& p, const Member& q) {
+            return std::pair(std::abs(p.a), p.col) < std::pair(std::abs(q.a), q.col);
+        });
+        for (std::size_t i = 0; i + 1 < group.size() && ratios < kMaxRatios; ++i) {
+            const Index keep = group[i].col;
+            if (col_removed[keep]) {
+                continue;
+            }
+            for (std::size_t k = i + 1; k < group.size() && ratios < kMaxRatios; ++k) {
+                const Index rem = group[k].col;
+                if (col_removed[rem]) {
+                    continue;
+                }
+                ++ratios;
+                const Real ratio = group[k].a / group[i].a;
+                const Real s = std::round(ratio);
+                // The factors only grow from here on.
+                if (std::abs(s) > kMaxMergedBound ||
+                    lp.col_upper[keep] - lp.col_lower[keep] < std::abs(s) - 1.0) {
+                    break;
+                }
+                Real scale = 0.0;
+                if (std::abs(ratio - s) > 1e-12 * std::abs(s) ||
+                    !colsHaveScaledPattern(*work_, keep, rem, row_removed, scale)) {
+                    continue;
+                }
+                const Real error = std::max(scaledPatternError(*work_, keep, rem, row_removed, s),
+                                            std::abs(lp.obj[rem] - s * lp.obj[keep]));
+                const Real reach =
+                    std::max(std::abs(lp.col_lower[rem]), std::abs(lp.col_upper[rem]));
+                const Real move =
+                    merge_move_[keep] + merge_move_[rem] + (error > 0.0 ? error * reach : 0.0);
+                if (move > kMaxMove) {
+                    continue;
+                }
+                const Real low = s > 0.0 ? lp.col_lower[rem] : lp.col_upper[rem];
+                const Real high = s > 0.0 ? lp.col_upper[rem] : lp.col_lower[rem];
+                if (!usable(lp.col_lower[keep] + s * low) ||
+                    !usable(lp.col_upper[keep] + s * high)) {
+                    continue;
+                }
+                mergeColumns(lp, keep, rem, s, /*integral=*/true, col_removed, row_removed,
+                             row_active_nnz, col_active_nnz, next_dirty_rows, next_dirty_cols);
+                merge_move_[keep] = move;
+                merged[static_cast<std::size_t>(keep)] = 1;
+                ++changes;
+            }
+            if (merged[static_cast<std::size_t>(keep)] != 0) {
+                lp.col_type[keep] = VarType::Integer;  // No longer Binary.
+            }
+        }
+    }
+    if (changes > 0 && work_->clique_table) {
+        // A clique of x_keep says nothing of y. The table drops a column that
+        // is no longer binary at its next use, but y's bounds may be [0, 1]
+        // again by then.
+        std::vector<std::uint8_t> keep(static_cast<std::size_t>(lp.num_cols), 0);
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            keep[static_cast<std::size_t>(j)] = !col_removed[j] &&
+                                                merged[static_cast<std::size_t>(j)] == 0 &&
+                                                lp.col_type[j] != VarType::Continuous &&
+                                                lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0;
+        }
+        work_->clique_table->rebuild(keep);
     }
     return changes;
 }
@@ -8312,6 +8497,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     sparsify_pending_ = true;
     enumeration_productive_ = true;
     parity_productive_ = true;
+    merge_move_.assign(options_.enable_parallel_integer_cols ? problem.num_cols : 0, 0.0);
     pairwise_domination_productive_ = true;
     covering_model_.reset();
     try_probing_ = true;
@@ -8920,6 +9106,23 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             });
             pairwise_domination_productive_ = ch > 0;
             stats_.pairwise_dominated_col_changes += ch;
+            total_changes += ch;
+            held_changes += ch;
+        }
+
+        // Parallel integer columns (#1203) run where the loop would end: a
+        // merged column is no binary to the other rules. That is at a
+        // fixpoint, in the last round, or in a late round whose changes are too
+        // small to go on for.
+        const bool last_round = !late_rounds && round + 1 == max_rounds_;
+        if (options_.enable_parallel_integer_cols && !native_sos && !lp_only &&
+            work_->proof == nullptr && !infeasible_ &&
+            (total_changes == 0 || last_round || (late && held_changes == 0))) {
+            ch = timed(stats_.parallel_integer_col_seconds, [&] {
+                return mergeParallelIntegerCols(lp, col_removed, row_removed, row_active_nnz,
+                                                col_active_nnz, next_dirty_rows, next_dirty_cols);
+            });
+            stats_.parallel_integer_col_changes += ch;
             total_changes += ch;
             held_changes += ch;
         }
