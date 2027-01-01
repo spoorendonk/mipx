@@ -322,6 +322,10 @@ the start:
 
 #1083 read the last 31 for heuristics.
 
+#1185 is marked under `node_lp` on 79 models of which it read only the log of the
+root's first LP solve, to find and check an early sign that this solve will reach
+`--root-lp-work-cap`. It compared no whole solves on them.
+
 #1094 judged a default for sub-MIPs on 27 of the benchmark set's models, those
 of the 55 unread for heuristics, cuts and branching on whose original main
 started a sub-MIP within 120 s of CPU time. On 28 of their 81 copies neither

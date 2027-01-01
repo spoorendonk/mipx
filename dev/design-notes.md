@@ -139,6 +139,16 @@ turn on.
   On the pool, 45 models with two copies each, 56 of 90 runs are solved with it
   and without, at a time ratio of 1.013 with a standard error of 2.8 % and a mean
   gap 0.15 points higher with a standard error of 0.15.
+- **The root LP's work cap stays at 1e10 for every model** (#1185,
+  `--root-lp-work-cap`). Location models with 100 facilities and 1000 customers
+  reach it, and 1e9 ends their root LP with 18 to 29 % fewer instructions. Over
+  all models, whole solves showed no difference between 1e9 and 1e10 (#1111), and
+  no rule was found that lowers it only for such LPs. The one tried stops the
+  first solve at 2e9 if, at its work per iteration so far, as many iterations as
+  rows and columns would cost more than the cap. Chosen on 40 root LPs, where it
+  stopped 8 of the 10 that reach 1e10 and 2 of the 16 others still running, it
+  failed on 39 left aside: 10 of 13, and 10 of 12 where the check allowed 1 in 10.
+  No whole solve was run with it.
 - **Sub-MIPs on columns linked by rows are on for their points on lot sizing**
   (#1178, `--submip-rows`), in the solve's own tree only. On 15 `lotsize`
   models of the third test set, one run each, 120 s, one thread: points 1.42 %
