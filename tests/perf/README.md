@@ -641,7 +641,10 @@ the 21 models whose presolve it changes (12 `landing`, 6 `lotsize`, 2 `assign`, 
 For #1178 (sub-MIPs), the logs of #1173's screen were read on data-364, data-367,
 data-375, data-469, datam-560, datam-561 and datam-712 of `lotsize`, before the
 change was written; it was then judged on the whole `gap` part and the 10 `lotsize`
-models of `time`.
+models of `time`. #1180 (conflict replay) was judged on la03-10, la17-10, la18-10,
+la19-10, orb01-10 and orb04-10 of `jobshop`, and on four job shops not in the list:
+la20-10, orb02-10, orb07-10 and orb09-10. It was written after counts on la10-9,
+la04-10 and orb10-8, which are in no part.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.

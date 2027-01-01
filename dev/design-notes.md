@@ -128,6 +128,17 @@ turn on.
   smaller on four models and the same on the other 16.
   The time ratio, 0.92 with a standard error of 15 %, rests on n2seq36q too:
   0.997 without it, a reading made after the result.
+- **Conflict replay stays off: it learns clauses, but the mean gap is no smaller**
+  (#1180, `--conflict-replay`). The rule set before the run asked, on ten held-out
+  job shops, the type it was written for, for a lower mean gap, also without the
+  model that gains most, and for more models with a smaller gap than with a larger
+  one. It missed all three. Two copies each, 120 s, one thread: 12.31 % with it
+  against 12.19 %, a change of +0.12 points with a standard error of 0.40, and
+  +0.36 without that model; smaller on five models, larger on five, none solved.
+  It did act: each run replayed 3 to 4468 conflicts and learned from most of them.
+  On the pool, 45 models with two copies each, 56 of 90 runs are solved with it
+  and without, at a time ratio of 1.013 with a standard error of 2.8 % and a mean
+  gap 0.15 points higher with a standard error of 0.15.
 - **Sub-MIPs on columns linked by rows are on for their points on lot sizing**
   (#1178, `--submip-rows`), in the solve's own tree only. On 15 `lotsize`
   models of the third test set, one run each, 120 s, one thread: points 1.42 %
