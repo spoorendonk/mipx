@@ -159,6 +159,20 @@ def test_mipx_log_is_read() -> None:
     assert report.first_incumbent(log, 10.0) == (1.0, -4)
 
 
+def test_bound_of_a_run_stopped_in_the_root_lp_is_read() -> None:
+    log = report.read_mipx_log(
+        lines(
+            "     1.000 Pre-root feasibility jump: work=79 stop=feasible objective=2.0e+02\n"
+            "    10.000 Time limit reached in the root LP. Bound: 1.5000000000e+02\n"
+            "    10.000 Best solution: 2.0000000000e+02 (gap 25.00%)\n"
+            "    10.000 Status: Time limit\n"
+            "    10.000 Objective: 2.0000000000e+02\n"
+        ),
+        10.0,
+    )
+    assert (log.bound, log.gap) == (150, 0.25)
+
+
 def test_mipx_phases_add_up_over_a_root_restart() -> None:
     spent, last = report.phase_times(lines(MIPX_LOG), 10.0)
     assert spent == {

@@ -371,6 +371,7 @@ MIPX_EVENTS = (
     MIPX_TREE,
     MIPX_LOADED_JUMP,
     re.compile(r"Root LP \(.*obj = (?P<bound>[^,\s]+)"),
+    re.compile(r"Time limit reached in the root LP\. Bound: (?P<bound>\S+)$"),
     re.compile(r"Cutting planes .* -> (?P<bound>\S+)$"),
     re.compile(r"Cutoff probing: .*bound=\S+->(?P<bound>\S+)"),
     re.compile(r"Pre-root feasibility jump: .*objective=(?P<incumbent>\S+)"),
