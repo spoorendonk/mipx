@@ -456,7 +456,7 @@ $$
 
 - Conflicts prune nodes, tighten bounds and steer branching. They add no rows to the LP.
 - A node pruned because its LP reached the incumbent's value teaches no conflict by default.
-- The pool holds 512 conflicts and drops one after 64 nodes without use. Where propagation proves a node infeasible, a shorter conflict is learned from its reasons, as in [conflict analysis](https://doi.org/10.1016/j.disopt.2006.10.006); it may hold bounds that propagation set, not only those of the branching.
+- By default the pool holds 512 conflicts and drops one after 64 nodes without use. Where propagation proves a node infeasible, a shorter conflict is learned from its reasons, as in [conflict analysis](https://doi.org/10.1016/j.disopt.2006.10.006); it may hold bounds that propagation set, not only those of the branching.
 
 | Name | Default | Options |
 |---|---|---|
@@ -464,6 +464,8 @@ $$
 | `--bound-conflict-learning` | on | on, off |
 | `--conflict-replay` | off | on, off: where a conflict rests on a bound of `--inherit-bounds`, propagate the node again without those and learn from that |
 | `--node-propagation-loop` | on | on, off: before a node's LP, propagate rows and learned conflicts in turn until neither tightens a bound, and keep the integer bounds |
+| `--conflict-max-age` | 64 | nodes without use after which a conflict goes, `none` for no limit |
+| `--conflict-pool-size` | 512 | the most conflicts held |
 | `--conflict-ray-shortening` | off | on, off |
 | `--conflict-back-off` | off | on, off: learn at fewer nodes while conflicts prune and tighten little |
 | `--conflict-lp-proofs` | off | on, off |

@@ -565,6 +565,55 @@ TEST_CASE("Rows and clauses in turn before the LP keep the optimum and teach val
     }
 }
 
+TEST_CASE("Learned clauses kept without an age limit are used late and keep the optimum",
+          "[mip][conflicts][inherit]") {
+    const auto mode = kTreeModes[GENERATE(0, 1, 2, 3)];
+    CAPTURE(mode.threads, static_cast<int>(mode.parallel), mode.batch_branching);
+    struct Limits {
+        Int age;
+        Int pool;
+    };
+    constexpr Limits kDefaults{MipSolver::kDefaultConflictMaxAge,
+                               MipSolver::kDefaultConflictPoolSize};
+    std::int64_t late_uses = 0;
+    for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+        const Model model(seed, /*apart=*/true);
+        for (const auto& [age, pool] : {kDefaults, Limits{-1, 10000}, Limits{-1, 3}}) {
+            CAPTURE(seed, age, pool);
+            MipSolver solver;
+            configure(solver, mode, Learning::All, /*inherit=*/true);
+            solver.setSymmetryEnabled(false);  // Its clauses cut off points of the model.
+            solver.setConflictMaxAge(age);
+            solver.setConflictPoolSize(pool);
+            solver.load(model.lp);
+            const auto result = solver.solve();
+            if (model.best == kInf) {
+                CHECK(result.status == Status::Infeasible);
+            } else {
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(model.best, 1e-5));
+            }
+            const auto& stats = solver.getConflictStats();
+            const auto& clauses = test::MipSolverConflictAccess::clauses(solver);
+            CHECK(static_cast<Int>(clauses.size()) <= pool);
+            CHECK(stats.late_used <= stats.late_uses);
+            if (age >= 0) {
+                CHECK(stats.late_uses == 0);
+            } else if (pool > 3) {
+                CHECK(stats.purged == 0);
+                late_uses += stats.late_uses;
+            }
+            for (const auto& clause : clauses) {
+                const Real cutoff = clause.bound_scope ? clause.bound_scope->cutoff : model.best;
+                CHECK(pointsCutOff(model, clause, cutoff) == 0);
+            }
+        }
+    }
+    if (mode.parallel != ParallelMode::Opportunistic) {
+        CHECK(late_uses > 0);
+    }
+}
+
 TEST_CASE("The loop before the LP shares its domain with the other node passes",
           "[mip][conflicts][inherit]") {
     // With the back-off, nodes with and without the loop take turns in one

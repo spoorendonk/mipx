@@ -3011,6 +3011,10 @@ MipResult MipSolver::SolveRun::finish() {
                 static_cast<long long>(s.conflict_stats_.learned_literals),
                 s.conflict_stats_.bound_conflict_tightenings,
                 s.conflict_stats_.clause_pseudocost_updates);
+            s.log_.log("Conflict pool: held=%d late_uses=%lld late_used=%d\n",
+                       static_cast<Int>(s.conflict_pool_.size()),
+                       static_cast<long long>(s.conflict_stats_.late_uses),
+                       s.conflict_stats_.late_used);
         }
         if (s.conflict_ray_shortening_enabled_) {
             s.log_.log(

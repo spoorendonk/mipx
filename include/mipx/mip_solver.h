@@ -758,6 +758,19 @@ public:
     [[nodiscard]] bool getBoundConflictLearningEnabled() const {
         return bound_conflict_learning_enabled_;
     }
+    /// Drop a learned conflict after more than this many nodes without use. It is
+    /// used where it prunes a node or sets a bound. Negative is no limit.
+    static constexpr Int kDefaultConflictMaxAge = 64;
+    void setConflictMaxAge(Int nodes) { conflict_max_age_ = nodes; }
+    [[nodiscard]] Int getConflictMaxAge() const { return conflict_max_age_; }
+    /// Hold at most this many learned conflicts, at least one. Every node reads
+    /// them all, so a large pool costs time at each. A sub-MIP keeps the defaults
+    /// of both.
+    static constexpr Int kDefaultConflictPoolSize = 512;
+    void setConflictPoolSize(Int conflicts) {
+        conflict_max_pool_size_ = std::max<Int>(1, conflicts);
+    }
+    [[nodiscard]] Int getConflictPoolSize() const { return conflict_max_pool_size_; }
     /// Add checked binary reconvergence cuts in serial all-discrete search.
     void setReconvergenceCutsEnabled(bool enabled) { reconvergence_cuts_enabled_ = enabled; }
     /// Shorten serial tree no-goods with rechecked LP infeasibility rays. Off by default.
@@ -2174,6 +2187,8 @@ private:
         Int hits = 0;
         bool ray_shortened = false;
         bool rapid_learning = false;
+        /// It was used at an age that the default limit would have dropped it at.
+        bool used_late = false;
         std::uint64_t watch_id = 0;
         std::optional<BoundReasonScope> bound_scope;
         Int lbd = 0;
@@ -2201,6 +2216,9 @@ private:
     /// bound (`found`), count it and add its fingerprint to clause_bounds.
     void recordConflictTightening(const ClauseTightening& tightening, bool found,
                                   std::uint64_t& clause_bounds, DeferredConflicts* deferred);
+    /// Count a use of the clause, now that it is known to be in the pool, and
+    /// make it fresh.
+    void freshenConflictClause(ConflictClause& clause);
     /// What a cutoff does to its clause: fresh age, a hit, and branch scores.
     void refreshCutoffClause(ConflictClause& clause);
     /// The clause with this id, or null when it has left the pool.
@@ -2418,8 +2436,8 @@ private:
     bool branch_cutoff_stats_enabled_ = false;
     bool branch_dual_degeneracy_enabled_ = false;
     BranchCutoffScoreMode branch_cutoff_score_mode_ = BranchCutoffScoreMode::Off;
-    Int conflict_max_pool_size_ = 512;
-    Int conflict_max_age_ = 64;
+    Int conflict_max_pool_size_ = kDefaultConflictPoolSize;
+    Int conflict_max_age_ = kDefaultConflictMaxAge;
     SearchProfile search_profile_ = SearchProfile::Default;
     std::optional<NodePolicy> serial_node_policy_override_;
     bool restarts_enabled_ = false;

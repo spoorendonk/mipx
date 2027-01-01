@@ -162,6 +162,17 @@ turn on.
   the time, with a standard error of 17 %, and the logs name no cause (#1192).
   Sub-MIPs learn no 1-UIP conflicts, so they have no loop. With the loop on, `--conflict-replay` learned nothing on the 20 small
   models of its test, which turns the loop off.
+- **Learned clauses still go after 64 nodes without use: kept, they save nodes, but
+  no time saving is shown** (#1193, `--conflict-max-age`, `--conflict-pool-size`).
+  No age limit and 10,000 clauses against 64 nodes and 512, on six job shops, one
+  permuted copy each, 120 s, one thread: 0.62 of the nodes at the same bound, with
+  a standard error of 0.16 in the logarithm and fewer on all six, but 0.99 of the
+  CPU time with a standard error of 13 %, and four solved in both arms. A node
+  takes 1.46 times the instructions, as the loop reads the whole pool in every
+  pass: up to 29,000 literals a node against about 100. On five of the six, 39 to
+  53 % of the clauses learned were used again after more than 64 nodes without use.
+  On six other models the time ratio is 1.01 with a standard error of 7 %. One of
+  them, fjspeasy01i, is a flexible job shop, and both arms ended it at the root.
 - **The root LP's work cap stays at 1e10 for every model** (#1185,
   `--root-lp-work-cap`). Location models with 100 facilities and 1000 customers
   reach it, and 1e9 ends their root LP with 18 to 29 % fewer instructions. Over

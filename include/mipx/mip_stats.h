@@ -305,6 +305,11 @@ struct MipConflictStats {
         }
         bool operator==(const NodeLoops&) const = default;
     } node_loops;
+    /// Uses of learned conflicts past the default age limit
+    /// (MipSolver::setConflictMaxAge()), so none with that limit or a lower one,
+    /// and the conflicts that had such a use.
+    std::int64_t late_uses = 0;
+    Int late_used = 0;
     Int bound_conflict_subsumed = 0;
     Int bound_conflict_tightenings = 0;
     Int bound_conflict_cutoffs = 0;

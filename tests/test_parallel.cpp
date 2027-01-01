@@ -661,9 +661,13 @@ ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_c
                                ParallelMode mode = ParallelMode::Deterministic,
                                bool lp_proofs = false, Real lp_proof_budget = -1.0,
                                Int lp_proof_free_attempts = MipSolver::kLpProofFreeAttempts,
-                               bool node_loop = false) {
+                               bool node_loop = false, bool keep_clauses = false) {
     MipSolver solver;
     solver.setNodePropagationLoopEnabled(node_loop);
+    if (keep_clauses) {
+        solver.setConflictMaxAge(-1);
+        solver.setConflictPoolSize(10000);
+    }
     solver.setConflictRayShorteningEnabled(lp_proofs);
     solver.setConflictLpProofsEnabled(lp_proofs);
     solver.setConflictLpProofBudget(lp_proof_budget, lp_proof_free_attempts);
@@ -707,6 +711,8 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.reused == e.reused);
     CHECK(c.pruned == e.pruned);
     CHECK(c.purged == e.purged);
+    CHECK(c.late_uses == e.late_uses);
+    CHECK(c.late_used == e.late_used);
     CHECK(c.lp_infeasible_conflicts == e.lp_infeasible_conflicts);
     CHECK(c.bound_infeasible_conflicts == e.bound_infeasible_conflicts);
     CHECK(c.bound_conflicts_learned == e.bound_conflicts_learned);
@@ -891,6 +897,27 @@ TEST_CASE("Parallel: rows and clauses in turn before the LP repeat their work",
         const auto free = run(ParallelMode::Opportunistic);
         CHECK(free.result.status == Status::Infeasible);
         CHECK(free.conflicts.node_loops.nodes > 0);
+    }
+}
+
+TEST_CASE("Parallel: clauses kept without an age limit repeat their late uses",
+          "[parallel][tbb][conflicts]") {
+    const auto lp = buildSearchStagnationMip();
+    for (const Int threads : {2, 4}) {
+        CAPTURE(threads);
+        // With the loop this model's clauses set no bounds, so it is off.
+        const auto run = [&] {
+            return solveWithConflicts(lp, threads, true, ParallelMode::Deterministic,
+                                      /*lp_proofs=*/false, /*lp_proof_budget=*/-1.0,
+                                      MipSolver::kLpProofFreeAttempts, /*node_loop=*/false,
+                                      /*keep_clauses=*/true);
+        };
+        const auto expected = run();
+        CHECK(expected.result.status == Status::Infeasible);
+        CHECK(expected.conflicts.purged == 0);
+        CHECK(expected.conflicts.late_uses > 0);
+        CHECK(expected.conflicts.late_used > 0);
+        checkSameConflictWork(run(), expected);
     }
 }
 

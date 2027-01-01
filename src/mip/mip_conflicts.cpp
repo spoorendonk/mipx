@@ -85,6 +85,7 @@ MipSolver::ConflictClause MipSolver::acquireConflictClause(const DeferredConflic
     clause.hits = 0;
     clause.ray_shortened = false;
     clause.rapid_learning = false;
+    clause.used_late = false;
     clause.bound_scope.reset();
     clause.lbd = 0;
     return clause;
@@ -130,19 +131,20 @@ void MipSolver::ageConflictPool(Int steps) {
         clause.age += steps;
     }
 
-    Int purged = 0;
-    std::vector<ConflictClause> kept;
-    kept.reserve(conflict_pool_.size());
-    for (auto& clause : conflict_pool_) {
-        if (clause.age > conflict_max_age_ || clause.literals.empty()) {
-            recycleConflictClause(std::move(clause));
-            ++purged;
+    // In place, as most nodes drop few clauses or none of a pool that may be large.
+    auto kept = conflict_pool_.begin();
+    for (auto it = kept; it != conflict_pool_.end(); ++it) {
+        if ((conflict_max_age_ >= 0 && it->age > conflict_max_age_) || it->literals.empty()) {
+            recycleConflictClause(std::move(*it));
+            ++conflict_stats_.purged;
             continue;
         }
-        kept.push_back(std::move(clause));
+        if (kept != it) {
+            *kept = std::move(*it);
+        }
+        ++kept;
     }
-    conflict_pool_ = std::move(kept);
-    conflict_stats_.purged += purged;
+    conflict_pool_.erase(kept, conflict_pool_.end());
 }
 
 MipSolver::ConflictProofBox MipSolver::conflictProofBox() const {
@@ -619,12 +621,21 @@ void MipSolver::recordConflictTightening(const ClauseTightening& tightening, boo
         return;
     }
     rapid_learning_stats_.tree_conflict_tightenings += rapid;
-    conflict_pool_[tightening.clause].age = 0;
+    freshenConflictClause(conflict_pool_[tightening.clause]);
     ++conflict_pool_[tightening.clause].hits;
 }
 
-void MipSolver::refreshCutoffClause(ConflictClause& clause) {
+void MipSolver::freshenConflictClause(ConflictClause& clause) {
+    if (clause.age > kDefaultConflictMaxAge) {
+        ++conflict_stats_.late_uses;
+        conflict_stats_.late_used += !clause.used_late;
+        clause.used_late = true;
+    }
     clause.age = 0;
+}
+
+void MipSolver::refreshCutoffClause(ConflictClause& clause) {
+    freshenConflictClause(clause);
     ++clause.hits;
     for (const auto& lit : clause.literals) {
         if (lit.variable >= 0 && lit.variable < static_cast<Index>(conflict_scores_.size())) {
@@ -719,7 +730,7 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     for (const auto* ids : {&deferred.tightenings, &deferred.cutoffs}) {
         for (const std::uint64_t id : *ids) {
             if (auto* clause = findConflictClause(id)) {
-                clause->age = 0;
+                freshenConflictClause(*clause);
             }
         }
     }
@@ -733,6 +744,7 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     }
     for (const std::uint64_t id : deferred.cutoffs) {
         if (auto* clause = findConflictClause(id)) {
+            clause->age = 0;  // Its late use, if it was one, is counted above.
             refreshCutoffClause(*clause);
         }
     }
@@ -787,8 +799,8 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     // publishConflict and ageConflictPool count learned, its sources and
     // purged here; reconvergence cuts are serial-only and never deferred.
     assert(delta.learned == 0 && delta.learned_literals == 0 && delta.purged == 0 &&
-           delta.lp_infeasible_conflicts == 0 && delta.bound_infeasible_conflicts == 0 &&
-           delta.reconvergence_cuts_added == 0);
+           delta.late_uses == 0 && delta.late_used == 0 && delta.lp_infeasible_conflicts == 0 &&
+           delta.bound_infeasible_conflicts == 0 && delta.reconvergence_cuts_added == 0);
     rapid_learning_stats_.tree_conflict_cutoffs += deferred.rapid_tree_cutoffs;
     rapid_learning_stats_.tree_conflict_tightenings += deferred.rapid_tree_tightenings;
     deferred = {};

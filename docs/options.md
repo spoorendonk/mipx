@@ -465,6 +465,10 @@ Conflicts and restarts in the tree (MIP):
                                           --bound-conflict-learning, and --parallel-conflicts on
                                           more than one thread. No effect where --reconvergence-cuts
                                           works (default on)
+  --conflict-max-age N                    Drop a learned conflict after more than N nodes without
+                                          use; none for no limit (default 64)
+  --conflict-pool-size N                  Hold at most N learned conflicts. Every node reads them
+                                          all (default 512)
   --[no-]conflict-ray-shortening          Shorten conflicts with the LP's infeasibility proof
                                           (default off)
   --[no-]conflict-lp-proofs               Learn from LP proofs of infeasibility and cutoff. Serial

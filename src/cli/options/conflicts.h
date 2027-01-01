@@ -49,6 +49,26 @@ struct ConflictOptions : OptionGroup {
          "effect where --reconvergence-cuts works"},
         true,
         &MipSolver::setNodePropagationLoopEnabled};
+    /// Negative is no limit.
+    Option<Int> conflict_max_age{
+        *this,
+        {"--conflict-max-age",
+         "Drop a learned conflict after more than N nodes without use; none for no limit"},
+        Reader<Int>{"N",
+                    [](const std::string& name, Words words) -> std::expected<Int, Refusal> {
+                        if (std::string_view(words[0]) == "none") {
+                            return -1;
+                        }
+                        return nonnegative("N").read(name, words);
+                    }},
+        &MipSolver::getConflictMaxAge,
+        &MipSolver::setConflictMaxAge};
+    Option<Int> conflict_pool_size{
+        *this,
+        {"--conflict-pool-size", "Hold at most N learned conflicts. Every node reads them all"},
+        integer("N", "a positive integer", 1),
+        &MipSolver::getConflictPoolSize,
+        &MipSolver::setConflictPoolSize};
     Option<bool> conflict_ray_shortening{
         *this,
         {"--[no-]conflict-ray-shortening", "Shorten conflicts with the LP's infeasibility proof"},
