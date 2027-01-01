@@ -322,6 +322,10 @@ the start:
 
 #1083 read the last 31 for heuristics.
 
+#1202 compared main with HiGHS 1.16.1 on all 44 models of set 3, at 60 s and at
+300 s, and read both solvers' logs for causes. It judged no change, so the
+register's columns do not show it.
+
 #1185 is marked under `node_lp` on 79 models of which it read only the log of the
 root's first LP solve, to find and check an early sign that this solve will reach
 `--root-lp-work-cap`. It compared no whole solves on them.
