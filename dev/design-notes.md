@@ -158,8 +158,9 @@ turn on.
   of 3.7 %. One is a flexible job shop, fjspeasy01i; without it the time ratio is
   1.002. So it excludes a large loss there, not one of a few percent. The
   pool's part of it is at 1.067, error 5.9 %, most of it ic97_tension, at twice the
-  nodes and 2.22 times the time. Sub-MIPs learn no 1-UIP conflicts, so they have no
-  loop. With the loop on, `--conflict-replay` learned nothing on the 20 small
+  nodes and 2.22 times the time. On five more copies of it the loop takes 1.31 times
+  the time, with a standard error of 17 %, and the logs name no cause (#1192).
+  Sub-MIPs learn no 1-UIP conflicts, so they have no loop. With the loop on, `--conflict-replay` learned nothing on the 20 small
   models of its test, which turns the loop off.
 - **The root LP's work cap stays at 1e10 for every model** (#1185,
   `--root-lp-work-cap`). Location models with 100 facilities and 1000 customers

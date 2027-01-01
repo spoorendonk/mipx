@@ -667,6 +667,8 @@ That it is on by default was judged on one permuted copy each of ten models of
 `time`, beside 16 of the pool: capb-5000-50x200 split and capc-7250-50x200 single of
 `location`, landing-5-20-r3 and landing-10-30-r3, assign-b-5-200 and assign-c-5-100,
 c57 and r04.7, both weak, of `netdesign`, and data-358 and data-632 of `lotsize`.
+#1192 read mipx with that default against HiGHS, logs included, on eight job shops that
+are in no part: la06-8, la06-9, la09-9, abz5-7, orb09-7, la17-8, orb06-8 and la16-10.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.
