@@ -644,7 +644,9 @@ change was written; it was then judged on the whole `gap` part and the 10 `lotsi
 models of `time`. #1180 (conflict replay) was judged on la03-10, la17-10, la18-10,
 la19-10, orb01-10 and orb04-10 of `jobshop`, and on four job shops not in the list:
 la20-10, orb02-10, orb07-10 and orb09-10. It was written after counts on la10-9,
-la04-10 and orb10-8, which are in no part.
+la04-10 and orb10-8, which are in no part. #1182 (the limit on node cuts) was judged on
+the 16 `landing` models of both parts, and the logs of landing-13-50-r3, which is in no
+part, were read before the change was written.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.
