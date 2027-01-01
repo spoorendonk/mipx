@@ -600,6 +600,29 @@ void MipSolver::recordConflictCutoff(std::size_t index, DeferredConflicts* defer
     refreshCutoffClause(conflict_pool_[index]);
 }
 
+void MipSolver::recordConflictTightening(const ClauseTightening& tightening, bool found,
+                                         std::uint64_t& clause_bounds,
+                                         DeferredConflicts* deferred) {
+    // A unit inference keeps the clause useful in the pool.
+    // Branch scores are updated on learning and cutoff.
+    const ConflictClause& clause = readableConflictPool(deferred)[tightening.clause];
+    const bool rapid = found && clause.rapid_learning;
+    if (found) {
+        MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
+        ++stats.bound_conflict_tightenings;
+        stats.ray_tightenings += clause.ray_shortened;
+        clause_bounds += endpointFingerprint(tightening.bound);
+    }
+    if (deferred != nullptr) {
+        deferred->rapid_tree_tightenings += rapid;
+        deferred->tightenings.push_back(clause.id);
+        return;
+    }
+    rapid_learning_stats_.tree_conflict_tightenings += rapid;
+    conflict_pool_[tightening.clause].age = 0;
+    ++conflict_pool_[tightening.clause].hits;
+}
+
 void MipSolver::refreshCutoffClause(ConflictClause& clause) {
     clause.age = 0;
     ++clause.hits;
@@ -615,8 +638,8 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                                         std::vector<Index>& touched, std::uint64_t& clause_bounds,
                                         DeferredConflicts* deferred,
                                         ClauseBoundTrail* clause_trail) {
-    // A single scan at node entry. Interleaving clauses and the other
-    // propagators on subsequent bound changes belongs to #119.
+    // A single scan at node entry. NodeRun::propagateNodeLoop() reads them in
+    // turn with the rows.
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     const auto& pool = readableConflictPool(deferred);
     auto* const literal_checks = countsConflictWork() ? &stats.bound_literal_checks : nullptr;
@@ -636,25 +659,14 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
             const Real lb = is_upper ? lower[col] : value;
             const Real ub = is_upper ? value : upper[col];
             if (lb <= ub) {
-                // A unit inference keeps the clause useful in the pool.
-                // Branch scores are updated on learning and cutoff.
-                ++stats.bound_conflict_tightenings;
-                stats.ray_tightenings += clause.ray_shortened;
-                if (deferred != nullptr) {
-                    deferred->rapid_tree_tightenings += clause.rapid_learning;
-                    deferred->tightenings.push_back(clause.id);
-                } else {
-                    conflict_pool_[index].age = 0;
-                    ++conflict_pool_[index].hits;
-                    rapid_learning_stats_.tree_conflict_tightenings += clause.rapid_learning;
-                }
+                recordConflictTightening({index, *inference->tightening}, /*found=*/true,
+                                         clause_bounds, deferred);
                 if (clause_trail != nullptr) {
                     clause_trail->record(*inference, is_upper ? upper[col] : lower[col]);
                 }
                 lower[col] = lb;
                 upper[col] = ub;
                 lp.setColBounds(col, lb, ub);
-                clause_bounds += endpointFingerprint(*inference->tightening);
                 touched.push_back(col);
                 continue;
             }
@@ -668,7 +680,8 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
 
 std::uint64_t MipSolver::conflictWork() const {
     return recordedReasonWork() + conflict_stats_.bound_literal_checks +
-           conflict_stats_.replays.row_visits * meanRowLength();
+           (conflict_stats_.replays.row_visits + conflict_stats_.node_loops.row_visits) *
+               meanRowLength();
 }
 
 void MipSolver::updateConflictBackOff() {
@@ -746,6 +759,7 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.rc_bounds_unexplained += delta.rc_bounds_unexplained;
     s.bound_conflict_fallbacks += delta.bound_conflict_fallbacks;
     s.replays += delta.replays;
+    s.node_loops += delta.node_loops;
     s.ray_path_literals += delta.ray_path_literals;
     s.ray_tightenings += delta.ray_tightenings;
     s.watch_candidates += delta.watch_candidates;

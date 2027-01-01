@@ -659,7 +659,10 @@ model, and capa-12000-100x400 and capb-6000-100x400 single, in no part either, w
 compared before the rule was set. #1188 read all of it once more, mipx at 46565d24 and
 at f3c7b37d and HiGHS, as a reading: no default was judged on it. The logs of its
 `jobshop` and `landing` models, and of capa-8000-100x1000 split, were then read for what
-to change next.
+to change next. #1190 (rows and clauses in turn before a node's LP) was judged on six
+job shops that are in no part: la13-8, la04-9, la18-7, la20-8, abz5-10 and ft10-10. It
+was tried first on la05-8, la07-9, orb05-7 and orb08-7, which are in no part either and
+had been read, with orb04-8 and orb09-8, to compare mipx at the same two commits.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.

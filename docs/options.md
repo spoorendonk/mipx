@@ -460,6 +460,11 @@ Conflicts and restarts in the tree (MIP):
                                           --inherit-bounds, if no 1-UIP conflict can be learned with
                                           them. More than one thread needs --parallel-conflicts
                                           (default off)
+  --[no-]node-propagation-loop            Propagate rows and learned conflicts in turn before a
+                                          node's LP, and keep the bounds. Needs
+                                          --bound-conflict-learning, and --parallel-conflicts on
+                                          more than one thread. No effect where --reconvergence-cuts
+                                          works (default off)
   --[no-]conflict-ray-shortening          Shorten conflicts with the LP's infeasibility proof
                                           (default off)
   --[no-]conflict-lp-proofs               Learn from LP proofs of infeasibility and cutoff. Serial

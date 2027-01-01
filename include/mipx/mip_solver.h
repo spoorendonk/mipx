@@ -729,6 +729,13 @@ public:
     /// conflict. Needs setBoundConflictLearningEnabled and, with more than one
     /// thread, setParallelConflicts. Off by default.
     void setConflictReplayEnabled(bool enabled) { conflict_replay_enabled_ = enabled; }
+    /// Before a node's LP, propagate the rows and the learned conflicts in turn
+    /// until neither tightens a bound, and keep the integer columns' bounds for
+    /// the LP and the children. Otherwise the learned conflicts are read once,
+    /// before the rows. Needs setBoundConflictLearningEnabled and, with more than
+    /// one thread, setParallelConflicts. No effect while
+    /// setReconvergenceCutsEnabled has one. Off by default.
+    void setNodePropagationLoopEnabled(bool enabled) { node_propagation_loop_enabled_ = enabled; }
     /// Collect extra comparison counters for serial conflict benchmarks.
     void setConflictBenchStats(bool enabled) { conflict_bench_stats_ = enabled; }
     /// Emit phase and search observations for verbose serial rapid-learning benchmarks.
@@ -1409,6 +1416,13 @@ private:
                                   std::vector<Real>& upper, std::vector<Index>& touched,
                                   NodeWorkStats& stats) const;
 
+    /// A bound that a learned clause set at a node, and the clause's index in
+    /// the pool that the node reads.
+    struct ClauseTightening {
+        std::size_t clause;
+        BoundEndpoint bound;
+    };
+
     struct NodeScratch {
         /// Threads for this node's strong-branch probes (#799); 0 probes
         /// serially on the node's LP, and a negative count leaves the
@@ -1440,6 +1454,7 @@ private:
         OrbitopalFixingPropagator::Scratch orbitopal_fixing;
         std::unique_ptr<DomainPropagator> pre_lp_propagator;
         std::vector<Index> pre_lp_columns;
+        std::vector<ClauseTightening> clause_tightenings;
         /// Propagates the sides of strong-branch probes (#921), without reasons.
         std::unique_ptr<DomainPropagator> probe_propagator;
         /// Propagates failed nodes again (setConflictReplayEnabled), with reasons.
@@ -1818,7 +1833,8 @@ private:
             std::max<std::int64_t>(problem_.matrix.numNonzeros() / rows, 1));
     }
     /// The work on conflicts so far, for the back-off. A node's own row visits
-    /// are needed anyway, those of a replay only to learn.
+    /// are needed anyway, those of a replay only to learn. Those of the loop
+    /// before the LP count in full, the ones that a quiet node makes too included.
     [[nodiscard]] std::uint64_t conflictWork() const;
     /// The back-off's decision for the serial tree's next node.
     void updateConflictBackOff();
@@ -2181,6 +2197,10 @@ private:
                          DeferredConflicts* deferred = nullptr);
     /// Count a cutoff by the clause at `index` of readableConflictPool(deferred).
     void recordConflictCutoff(std::size_t index, DeferredConflicts* deferred = nullptr);
+    /// Keep the clause fresh, as it set a bound. If the node did not have that
+    /// bound (`found`), count it and add its fingerprint to clause_bounds.
+    void recordConflictTightening(const ClauseTightening& tightening, bool found,
+                                  std::uint64_t& clause_bounds, DeferredConflicts* deferred);
     /// What a cutoff does to its clause: fresh age, a hit, and branch scores.
     void refreshCutoffClause(ConflictClause& clause);
     /// The clause with this id, or null when it has left the pool.
@@ -2373,6 +2393,7 @@ private:
     bool conflict_bench_stats_ = false;
     bool conflict_back_off_enabled_ = false;
     bool conflict_replay_enabled_ = false;
+    bool node_propagation_loop_enabled_ = false;
     bool rapid_learning_bench_stats_ = false;
     bool bound_reasons_enabled_ = false;
     // On since #1108, as one package with the probing until the best column is

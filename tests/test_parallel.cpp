@@ -660,8 +660,10 @@ LpProblem buildProofKnapsack(Index n, Int salt) {
 ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_conflicts,
                                ParallelMode mode = ParallelMode::Deterministic,
                                bool lp_proofs = false, Real lp_proof_budget = -1.0,
-                               Int lp_proof_free_attempts = MipSolver::kLpProofFreeAttempts) {
+                               Int lp_proof_free_attempts = MipSolver::kLpProofFreeAttempts,
+                               bool node_loop = false) {
     MipSolver solver;
+    solver.setNodePropagationLoopEnabled(node_loop);
     solver.setConflictRayShorteningEnabled(lp_proofs);
     solver.setConflictLpProofsEnabled(lp_proofs);
     solver.setConflictLpProofBudget(lp_proof_budget, lp_proof_free_attempts);
@@ -721,6 +723,7 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.rc_bounds_unexplained == e.rc_bounds_unexplained);
     CHECK(c.bound_conflict_fallbacks == e.bound_conflict_fallbacks);
     CHECK((c.replays == e.replays));
+    CHECK((c.node_loops == e.node_loops));
     CHECK(c.ray_shortened == e.ray_shortened);
     CHECK(c.ray_literals_dropped == e.ray_literals_dropped);
     CHECK(c.lp_cutoff_proofs_learned == e.lp_cutoff_proofs_learned);
@@ -867,6 +870,27 @@ TEST_CASE("Parallel: deterministic conflicts learn and reuse in tree batches (#7
         for (Int repeat = 0; repeat < 4; ++repeat) {
             checkSameConflictWork(solveWithConflicts(lp, threads, true), expected);
         }
+    }
+}
+
+TEST_CASE("Parallel: rows and clauses in turn before the LP repeat their work",
+          "[parallel][tbb][conflicts]") {
+    const auto lp = buildSearchStagnationMip();
+    for (const Int threads : {1, 2, 4}) {
+        CAPTURE(threads);
+        const auto run = [&](ParallelMode mode) {
+            return solveWithConflicts(lp, threads, threads > 1, mode, /*lp_proofs=*/false,
+                                      /*lp_proof_budget=*/-1.0, MipSolver::kLpProofFreeAttempts,
+                                      /*node_loop=*/true);
+        };
+        const auto expected = run(ParallelMode::Deterministic);
+        CHECK(expected.result.status == Status::Infeasible);
+        CHECK(expected.conflicts.node_loops.nodes > 0);
+        CHECK(expected.conflicts.node_loops.learned > 0);
+        checkSameConflictWork(run(ParallelMode::Deterministic), expected);
+        const auto free = run(ParallelMode::Opportunistic);
+        CHECK(free.result.status == Status::Infeasible);
+        CHECK(free.conflicts.node_loops.nodes > 0);
     }
 }
 

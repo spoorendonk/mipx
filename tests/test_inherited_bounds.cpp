@@ -61,7 +61,8 @@ struct Point {
     Real objective;
 };
 
-/// A binary model and all its feasible points.
+/// A binary model and all its feasible points. The last column may be continuous:
+/// a point then has its best value.
 struct Model {
     LpProblem lp;
     std::vector<Point> feasible;
@@ -131,19 +132,38 @@ struct Model {
 
 private:
     void enumerate() {
-        for (std::uint32_t x = 0; x < (1U << lp.num_cols); ++x) {
+        const bool mixed = lp.col_type.back() == VarType::Continuous;
+        const Index binaries = lp.num_cols - (mixed ? 1 : 0);
+        for (std::uint32_t x = 0; x < (1U << binaries); ++x) {
             bool ok = true;
+            Real lower = mixed ? lp.col_lower.back() : 0.0;
+            Real upper = mixed ? lp.col_upper.back() : 0.0;
             for (Index i = 0; i < lp.num_rows && ok; ++i) {
                 const auto row = lp.matrix.row(i);
                 Real activity = 0.0;
+                Real last = 0.0;  // The continuous column's coefficient.
                 for (Index k = 0; k < row.size(); ++k) {
-                    activity += (x >> row.indices[k] & 1U) != 0 ? row.values[k] : 0.0;
+                    if (row.indices[k] == binaries) {
+                        last = row.values[k];
+                    } else {
+                        activity += (x >> row.indices[k] & 1U) != 0 ? row.values[k] : 0.0;
+                    }
                 }
-                ok = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
+                if (last == 0.0) {
+                    ok = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
+                    continue;
+                }
+                const Real a = (lp.row_lower[i] - activity) / last;
+                const Real b = (lp.row_upper[i] - activity) / last;
+                lower = std::max(lower, std::min(a, b));
+                upper = std::min(upper, std::max(a, b));
             }
-            if (ok) {
+            if (ok && lower <= upper) {
                 Real objective = 0.0;
-                for (Index j = 0; j < lp.num_cols; ++j) {
+                if (mixed) {
+                    objective = lp.obj.back() * (lp.obj.back() < 0.0 ? upper : lower);
+                }
+                for (Index j = 0; j < binaries; ++j) {
                     objective += (x >> j & 1U) != 0 ? lp.obj[j] : 0.0;
                 }
                 feasible.push_back({x, objective});
@@ -463,6 +483,188 @@ TEST_CASE("A conflict on an inherited bound is learned from a replay of the node
     CHECK(fallbacks < fallbacks_without);
 }
 
+TEST_CASE("Rows and clauses in turn before the LP keep the optimum and teach valid clauses",
+          "[mip][conflicts][inherit]") {
+    const auto learning = GENERATE(Learning::Propagation, Learning::All);
+    const auto mode = kTreeModes[GENERATE(0, 1, 2, 3)];
+    const bool inherit = GENERATE(false, true);
+    CAPTURE(static_cast<int>(learning), mode.threads, static_cast<int>(mode.parallel),
+            mode.batch_branching, inherit);
+    static const auto kModels = [] {
+        std::vector<Model> models;
+        for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+            models.emplace_back(seed, /*apart=*/true);
+        }
+        return models;
+    }();
+    MipConflictStats::NodeLoops loops;
+    Int fallbacks = 0;
+    Int fallbacks_without = 0;
+    Int clause_cutoffs = 0;
+    Int new_tightenings = 0;
+    for (std::size_t seed = 0; seed < kModels.size(); ++seed) {
+        const Model& model = kModels[seed];
+        for (const bool loop : {false, true}) {
+            CAPTURE(seed, loop);
+            MipSolver solver;
+            configure(solver, mode, learning, inherit);
+            solver.setNodePropagationLoopEnabled(loop);
+            // Its rows order the three equal columns, and a clause that follows
+            // from them cuts off points of the model as it was given.
+            solver.setSymmetryEnabled(false);
+            solver.load(model.lp);
+            const auto result = solver.solve();
+            if (model.best == kInf) {
+                CHECK(result.status == Status::Infeasible);
+            } else {
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(model.best, 1e-5));
+            }
+            const auto& stats = solver.getConflictStats();
+            if (!loop) {
+                CHECK((stats.node_loops == MipConflictStats::NodeLoops{}));
+                fallbacks_without += stats.bound_conflict_fallbacks;
+                continue;
+            }
+            loops += stats.node_loops;
+            fallbacks += stats.bound_conflict_fallbacks;
+            clause_cutoffs += stats.bound_conflict_cutoffs;
+            new_tightenings += stats.bound_conflict_tightenings;
+            CHECK(stats.node_loops.learned <= stats.bound_conflicts_learned);
+            CHECK(stats.bound_conflict_tightenings <= stats.node_loops.clause_tightenings);
+            for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
+                const Real cutoff = clause.bound_scope ? clause.bound_scope->cutoff : model.best;
+                CHECK(pointsCutOff(model, clause, cutoff) == 0);
+            }
+        }
+    }
+    INFO("nodes " << loops.nodes << " second passes " << loops.second_passes << " failed "
+                  << loops.failed << " learned " << loops.learned << " limited " << loops.limited
+                  << " clause tightenings " << loops.clause_tightenings << " new "
+                  << new_tightenings << " clause cutoffs " << clause_cutoffs << " fallbacks "
+                  << fallbacks << " without " << fallbacks_without);
+    CHECK(loops.learned <= loops.failed);
+    CHECK(loops.failed <= loops.nodes);
+    CHECK(loops.second_passes <= loops.nodes);
+    if (mode.parallel == ParallelMode::Opportunistic) {
+        return;  // Which nodes fail, and how often, depends on the timing.
+    }
+    CHECK(loops.learned > 0);
+    CHECK(loops.clause_tightenings > 0);
+    CHECK(loops.row_visits > 0);
+    if (learning == Learning::All) {
+        CHECK(clause_cutoffs > 0);  // Propagation conflicts alone give few.
+    }
+    if (inherit) {
+        CHECK(loops.second_passes > 0);
+        CHECK(fallbacks < fallbacks_without);
+    }
+}
+
+TEST_CASE("The loop before the LP shares its domain with the other node passes",
+          "[mip][conflicts][inherit]") {
+    // With the back-off, nodes with and without the loop take turns in one
+    // domain. A replay has a second one, with the same cliques.
+    enum class With { BackOff, Replay, ReconvergenceCuts };
+    const auto with = GENERATE(With::BackOff, With::Replay, With::ReconvergenceCuts);
+    CAPTURE(static_cast<int>(with));
+    Int looped = 0;
+    Int nodes = 0;
+    Int replayed = 0;
+    std::int64_t quiet = 0;
+    for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+        CAPTURE(seed);
+        const Model model(seed, /*apart=*/true);
+        MipSolver solver;
+        configure(solver, kTreeModes[0], Learning::All, /*inherit=*/true);
+        solver.setSymmetryEnabled(false);
+        solver.setNodePropagationLoopEnabled(true);
+        solver.setConflictReplayEnabled(with == With::Replay);
+        if (with == With::ReconvergenceCuts) {
+            solver.setReconvergenceCutsEnabled(true);
+            solver.setCutsEnabled(true);  // They are cuts, and need no others.
+            solver.setMaxCutRounds(0);
+        }
+        if (with == With::BackOff) {
+            solver.setConflictBackOffEnabled(true);
+            test::MipSolverConflictAccess::setBackOffWindow(solver, 1);
+        }
+        solver.load(model.lp);
+        const auto result = solver.solve();
+        if (model.best == kInf) {
+            CHECK(result.status == Status::Infeasible);
+        } else {
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(model.best, 1e-5));
+        }
+        const auto& stats = solver.getConflictStats();
+        looped += stats.node_loops.nodes;
+        replayed += stats.replays.tried;
+        quiet += stats.back_off_quiet;
+        nodes += result.nodes;
+        // The back-off sees the loop's row visits.
+        const auto& reasons = solver.getReasonWork();
+        CHECK(test::MipSolverConflictAccess::conflictWork(solver) >=
+              reasons.bounds + reasons.scanned + stats.bound_literal_checks +
+                  stats.node_loops.row_visits + stats.replays.row_visits);
+        for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
+            const Real cutoff = clause.bound_scope ? clause.bound_scope->cutoff : model.best;
+            CHECK(pointsCutOff(model, clause, cutoff) == 0);
+        }
+    }
+    CHECK(nodes > 0);
+    CHECK((looped > 0) == (with != With::ReconvergenceCuts));
+    CHECK((quiet > 0) == (with == With::BackOff));
+    CHECK((replayed > 0) == (with == With::Replay));
+}
+
+TEST_CASE("A path learned after the loop before the LP holds under the cutoff only",
+          "[mip][conflicts]") {
+    // At one node the loop finds no bound for the LP, only one that stays in the
+    // domain. The path that is learned later at this node needs the cutoff all
+    // the same.
+    LpProblem lp;
+    lp.num_cols = 9;
+    lp.num_rows = 3;
+    lp.col_type.assign(8, VarType::Binary);
+    lp.col_type.push_back(VarType::Continuous);
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(8, 1.0);
+    lp.col_upper.push_back(40.0);
+    lp.obj = {-1.0, -19.0, -9.0, -14.0, -16.0, -18.0, -14.0, -1.0, 1.0};
+    lp.row_lower = {16.0, -kInf, -kInf};
+    lp.row_upper = {22.0, 15.0, 25.0};
+    lp.matrix = SparseMatrix(
+        3, 9, {{0, 0, 12.0}, {0, 1, 5.0},  {0, 2, 14.0}, {0, 3, 2.0},  {0, 6, 8.0},  {0, 7, 16.0},
+               {0, 8, -1.0}, {1, 0, 3.0},  {1, 1, 6.0},  {1, 2, 11.0}, {1, 3, 7.0},  {1, 4, 4.0},
+               {1, 6, 8.0},  {1, 8, -1.0}, {2, 0, 2.0},  {2, 1, 15.0}, {2, 2, 10.0}, {2, 4, 8.0},
+               {2, 5, 8.0},  {2, 6, 13.0}, {2, 7, 7.0},  {2, 8, -1.0}});
+    const Model model(lp);
+    MipSolver solver;
+    configure(solver, kTreeModes[0], Learning::Propagation, /*inherit=*/false);
+    solver.setNodePropagationLoopEnabled(true);
+    solver.setSymmetryEnabled(false);
+    solver.load(model.lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(model.best, 1e-6));
+    CHECK(solver.getConflictStats().node_loops.nodes > 0);
+    Int need_cutoff = 0;
+    for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
+        REQUIRE(std::ranges::none_of(clause.literals,
+                                     [&](const auto& literal) { return literal.variable == 8; }));
+        const auto cut_off = pointsCutOff(model, clause, kInf);
+        if (clause.bound_scope) {
+            CHECK(std::isfinite(clause.bound_scope->cutoff));
+            CHECK(pointsCutOff(model, clause, clause.bound_scope->cutoff) == 0);
+            need_cutoff += cut_off > 0;
+        } else {
+            CHECK(cut_off == 0);
+        }
+    }
+    CHECK(need_cutoff > 0);
+}
+
 TEST_CASE("A clause that rests on a root fixing holds under the incumbent's cutoff only",
           "[mip][conflicts]") {
     // The root's reduced costs fix columns against its incumbent. A conflict
@@ -521,19 +723,24 @@ TEST_CASE("A node solved again after a refuted side counts its inherited bounds 
 }
 
 TEST_CASE("The deterministic tree repeats its search with inherited bounds", "[mip][inherit]") {
-    const bool replay = GENERATE(false, true);
-    CAPTURE(replay);
+    const auto [replay, loop] =
+        GENERATE(std::pair{false, false}, std::pair{true, false}, std::pair{false, true});
+    CAPTURE(replay, loop);
     Int replayed = 0;
+    Int looped = 0;
     const auto run = [&](const LpProblem& lp) {
         MipSolver solver;
         configure(solver, {4, ParallelMode::Deterministic, true},
-                  replay ? Learning::Propagation : Learning::Path, true);
+                  replay || loop ? Learning::Propagation : Learning::Path, true);
         solver.setConflictReplayEnabled(replay);
+        solver.setNodePropagationLoopEnabled(loop);
         solver.load(lp);
         const auto result = solver.solve();
         const auto& stats = solver.getLpStats();
         const auto& replays = solver.getConflictStats().replays;
+        const auto& loops = solver.getConflictStats().node_loops;
         replayed += replays.tried;
+        looped += loops.nodes;
         return std::tuple{result.status,
                           result.objective,
                           result.nodes,
@@ -544,7 +751,12 @@ TEST_CASE("The deterministic tree repeats its search with inherited bounds", "[m
                           replays.tried,
                           replays.learned,
                           replays.row_visits,
-                          replays.clause_literals};
+                          replays.clause_literals,
+                          loops.nodes,
+                          loops.learned,
+                          loops.clause_tightenings,
+                          loops.row_visits,
+                          loops.clause_literals};
     };
     std::int64_t inherited = 0;
     for (std::uint32_t seed = 1; seed <= 6; ++seed) {
@@ -558,4 +770,5 @@ TEST_CASE("The deterministic tree repeats its search with inherited bounds", "[m
     }
     CHECK(inherited > 0);
     CHECK((replayed > 0) == replay);
+    CHECK((looped > 0) == loop);
 }

@@ -273,6 +273,38 @@ struct MipConflictStats {
         }
         bool operator==(const Replays&) const = default;
     } replays;
+    /// With MipSolver::setNodePropagationLoopEnabled(): the nodes whose rows and
+    /// learned conflicts were propagated in turn before their LP.
+    struct NodeLoops {
+        Int nodes = 0;
+        /// Those where the inherited bounds added to what has a reason, so that
+        /// the propagation went on with them.
+        Int second_passes = 0;
+        /// Those found infeasible, and of these the ones that gave a bound
+        /// conflict, also in bound_conflicts_learned.
+        Int failed = 0;
+        Int learned = 0;
+        /// Passes that the work limit stopped.
+        Int limited = 0;
+        /// Bounds set by learned conflicts, the ones that the node had inherited
+        /// included. bound_conflict_tightenings has the others.
+        std::int64_t clause_tightenings = 0;
+        std::uint64_t row_visits = 0;
+        std::uint64_t clause_literals = 0;
+
+        NodeLoops& operator+=(const NodeLoops& other) {
+            nodes += other.nodes;
+            second_passes += other.second_passes;
+            failed += other.failed;
+            learned += other.learned;
+            limited += other.limited;
+            clause_tightenings += other.clause_tightenings;
+            row_visits += other.row_visits;
+            clause_literals += other.clause_literals;
+            return *this;
+        }
+        bool operator==(const NodeLoops&) const = default;
+    } node_loops;
     Int bound_conflict_subsumed = 0;
     Int bound_conflict_tightenings = 0;
     Int bound_conflict_cutoffs = 0;

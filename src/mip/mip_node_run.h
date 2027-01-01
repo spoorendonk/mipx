@@ -109,6 +109,8 @@ struct MipSolver::NodeRun {
     bool count_inferences = record_outcomes;
     void recordOutcome(bool closed, std::optional<Int> inferences);
     bool propagateChild(DomainPropagator& dp, bool pre_lp = false);
+    // Count what the first pass at this child found, and only that one.
+    void measureChild(bool feasible, std::size_t inferences, std::uint64_t tightened_columns);
 
     // A batch task's conflict work goes through its deferred buffer (#787).
     const bool use_conflicts =
@@ -279,16 +281,24 @@ struct MipSolver::NodeRun {
     // Propagate the node again without its inherited bounds and learn from that
     // conflict (setConflictReplayEnabled). False if it learned nothing.
     bool replayConflict();
-    // One propagation of a replay to its fixpoint, learned clauses included, or
+    // One propagation of rows and learned clauses in turn to their fixpoint, or
     // until the work limit.
-    struct ReplayPass {
+    struct ClausePass {
         bool failed = false;
         bool limited = false;
         std::optional<LearnedBoundConflict> conflict;
+        // The clause that closed the node, by its index in the readable pool.
+        std::optional<std::size_t> closing_clause;
         std::uint64_t row_visits = 0;
         std::uint64_t clause_literals = 0;
     };
-    ReplayPass propagateReplay(DomainPropagator& dp) const;
+    // `used` gets the clauses that tightened a bound. The pool stays as it is.
+    ClausePass propagateWithClauses(DomainPropagator& dp,
+                                    std::vector<ClauseTightening>* used = nullptr) const;
+    // The same for the node before its LP (setNodePropagationLoopEnabled): first
+    // from the bounds that have a reason, then with the inherited ones. False if
+    // the node is infeasible, which it learns from.
+    bool propagateNodeLoop(DomainPropagator& dp);
     // What reduced-cost fixing has set here, kept for a count of the replays only.
     const bool marks_reduced_costs =
         s.conflict_replay_enabled_ && s.conflict_bench_stats_ && s.inherit_bounds_;

@@ -41,6 +41,14 @@ struct ConflictOptions : OptionGroup {
          "conflict can be learned with them. More than one thread needs --parallel-conflicts"},
         false,
         &MipSolver::setConflictReplayEnabled};
+    Option<bool> node_propagation_loop{
+        *this,
+        {"--[no-]node-propagation-loop",
+         "Propagate rows and learned conflicts in turn before a node's LP, and keep the bounds. "
+         "Needs --bound-conflict-learning, and --parallel-conflicts on more than one thread. No "
+         "effect where --reconvergence-cuts works"},
+        false,
+        &MipSolver::setNodePropagationLoopEnabled};
     Option<bool> conflict_ray_shortening{
         *this,
         {"--[no-]conflict-ray-shortening", "Shorten conflicts with the LP's infeasibility proof"},

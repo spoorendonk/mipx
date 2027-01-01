@@ -3061,6 +3061,16 @@ MipResult MipSolver::SolveRun::finish() {
                 replays.limited, static_cast<unsigned long long>(replays.row_visits),
                 static_cast<unsigned long long>(replays.clause_literals));
         }
+        if (s.node_propagation_loop_enabled_) {
+            const auto& loops = s.conflict_stats_.node_loops;
+            s.log_.log(
+                "Node propagation loops: nodes=%d second_passes=%d failed=%d learned=%d limited=%d "
+                "clause_tightenings=%lld row_visits=%llu clause_literals=%llu\n",
+                loops.nodes, loops.second_passes, loops.failed, loops.learned, loops.limited,
+                static_cast<long long>(loops.clause_tightenings),
+                static_cast<unsigned long long>(loops.row_visits),
+                static_cast<unsigned long long>(loops.clause_literals));
+        }
         if (s.conflict_lp_proofs_enabled_) {
             const auto& bound = s.conflict_stats_.lp_bound_proofs;
             const auto& ray = s.conflict_stats_.lp_ray_proofs;
