@@ -640,7 +640,8 @@ the 21 models whose presolve it changes (12 `landing`, 6 `lotsize`, 2 `assign`, 
 `jobshop`), after a look at the log of `jobshop-la14-9` before the change was made.
 For #1178 (sub-MIPs), the logs of #1173's screen were read on data-364, data-367,
 data-375, data-469, datam-560, datam-561 and datam-712 of `lotsize`, before the
-change was written.
+change was written; it was then judged on the whole `gap` part and the 10 `lotsize`
+models of `time`.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.

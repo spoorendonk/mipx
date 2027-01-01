@@ -1304,7 +1304,9 @@ TEST_CASE("Root sub-MIPs: they improve an incumbent and keep the optimum", "[roo
         useWeakRoot(solver);
         solver.setLpOptions(no_kept_weights);
         solver.setRootSubMipsEnabled(true);
-        solver.setSubMipRinsEnabled(false);  // Its LP iterations come on top of the tree's.
+        // The LP iterations of the sub-MIPs in the tree come on top of the tree's.
+        solver.setSubMipRinsEnabled(false);
+        solver.setSubMipRowsEnabled(false);
         solver.load(lp);
         const MipResult result = solver.solve();
         if (!optimum) {
@@ -1887,9 +1889,9 @@ TEST_CASE("Sub-MIP rows: it finds better points", "[rootsubmip]") {
     CHECK(improved > 0);
 }
 
-TEST_CASE("Sub-MIP rows: off by default, without the root sub-MIPs and on several threads",
+TEST_CASE("Sub-MIP rows: on by default, off without the root sub-MIPs and on several threads",
           "[rootsubmip]") {
-    CHECK_FALSE(MipSolver{}.getSubMipRowsEnabled());
+    CHECK(MipSolver{}.getSubMipRowsEnabled());
     std::mt19937 rng(11782);
     const LpProblem lp = randomKnapsacks(rng, 30, 5);
     const auto ran = [&](bool rows, bool root_submips, Int threads) {
@@ -1915,6 +1917,7 @@ TEST_CASE("Sub-MIP RINS: its limit tells the tree's LP iterations from the heuri
     std::mt19937 rng(8703);
     Int trees = 0;
     Int scaled = 0;
+    Int rows = 0;  // LP iterations of the sub-MIPs on linked columns, which share the limit.
     for (Int k = 0; k < 100; ++k) {
         const LpProblem lp = randomModel(rng, 8 + k % 5);
         CAPTURE(k);
@@ -1937,8 +1940,10 @@ TEST_CASE("Sub-MIP RINS: its limit tells the tree's LP iterations from the heuri
         }
 
         // The sub-MIPs' iterations are scaled in both counts or in neither.
-        const Int rins = solver.getSubMipRinsStats().lp_iterations;
-        const Int heuristics = rins + solver.getSubMipRensStats().lp_iterations +
+        const Int in_tree =
+            solver.getSubMipRinsStats().lp_iterations + solver.getSubMipRowsStats().lp_iterations;
+        rows += solver.getSubMipRowsStats().lp_iterations;
+        const Int heuristics = in_tree + solver.getSubMipRensStats().lp_iterations +
                                solver.getRootReducedCostStats().lp_iterations;
         CHECK_THAT(effort.total - effort.heuristic,
                    WithinAbs(static_cast<Real>(result.lp_iterations - heuristics), 1e-6));
@@ -1946,12 +1951,13 @@ TEST_CASE("Sub-MIP RINS: its limit tells the tree's LP iterations from the heuri
 
         // The nodes' are all the others after the root. The tree's LP-limited
         // RINS adds none here: it fixes columns where the node's LP has them.
-        CHECK(effort.tree == static_cast<Real>(result.lp_iterations - root_iterations - rins));
+        CHECK(effort.tree == static_cast<Real>(result.lp_iterations - root_iterations - in_tree));
         trees += effort.tree > 0.0 ? 1 : 0;
     }
-    CAPTURE(trees, scaled);
+    CAPTURE(trees, scaled, rows);
     CHECK(trees > 0);
     CHECK(scaled > 0);
+    CHECK(rows > 0);
 }
 
 TEST_CASE("Sub-MIP RINS: with its own allowance the root sub-MIPs do not count in it",
@@ -1986,15 +1992,20 @@ TEST_CASE("Sub-MIP RINS: with its own allowance the root sub-MIPs do not count i
             if (effort.nodes == 0) {
                 continue;  // Closed at the root.
             }
-            const Int rins = own.getSubMipRinsStats().lp_iterations;
+            // RINS and the sub-MIPs on linked columns share the allowance.
+            const auto inTree = [](const MipSolver& solver) {
+                return solver.getSubMipRinsStats().lp_iterations +
+                       solver.getSubMipRowsStats().lp_iterations;
+            };
+            const Int in_tree = inTree(own);
             if (level > 0) {
                 CHECK(effort.heuristic == shared.getSubMipRinsEffort().heuristic);
                 CHECK(effort.total == shared.getSubMipRinsEffort().total);
-                nested += effort.heuristic > static_cast<Real>(rins) ? 1 : 0;
+                nested += effort.heuristic > static_cast<Real>(in_tree) ? 1 : 0;
                 continue;
             }
-            CHECK(effort.heuristic <= static_cast<Real>(rins) + 1e-6);
-            CHECK((effort.heuristic > 0.0) == (rins > 0));
+            CHECK(effort.heuristic <= static_cast<Real>(in_tree) + 1e-6);
+            CHECK((effort.heuristic > 0.0) == (in_tree > 0));
             // The rest of the total is what no heuristic took, with the option
             // or without: the trees are the same, as neither limit is reached.
             const auto& other = shared.getSubMipRinsEffort();
@@ -2002,12 +2013,12 @@ TEST_CASE("Sub-MIP RINS: with its own allowance the root sub-MIPs do not count i
             CHECK_THAT(rest, WithinAbs(other.total - other.heuristic, 1e-6));
             if (own.getRootRestartStats().restarts == 0) {
                 // The stats are the last run's, the result's iterations all runs'.
-                const Int heuristics = rins + own.getSubMipRensStats().lp_iterations +
+                const Int heuristics = in_tree + own.getSubMipRensStats().lp_iterations +
                                        own.getRootReducedCostStats().lp_iterations;
                 CHECK_THAT(rest,
                            WithinAbs(static_cast<Real>(result.lp_iterations - heuristics), 1e-6));
             }
-            if (other.heuristic > static_cast<Real>(shared.getSubMipRinsStats().lp_iterations)) {
+            if (other.heuristic > static_cast<Real>(inTree(shared))) {
                 ++charged;
                 restarted += own.getRootRestartStats().restarts > 0 ? 1 : 0;
             }

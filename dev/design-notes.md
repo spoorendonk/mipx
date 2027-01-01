@@ -46,6 +46,7 @@ On by default at one thread:
 | Tree presolve | tightens bounds | in the opportunistic mode; in the deterministic one with `--deterministic-tree-presolve` (off) |
 | Dives for a first incumbent (`--incumbent-dive`) | finds points | never |
 | RINS sub-MIPs at tree nodes (`--submip-rins`) | finds points | never |
+| Sub-MIPs on integer columns linked by rows (`--submip-rows`) | finds points | never: the workers have no turn in which one solves a sub-MIP, and no shared count of the iterations that limit them |
 | A node branching on the column its sibling chose (no option) | saves time: no new scoring | never |
 
 Opt-in, and without effect on several threads unless the entry says otherwise:
@@ -71,10 +72,7 @@ Opt-in, and without effect on several threads unless the entry says otherwise:
   `--directional-inference`, `--inference-branch-coverage`, `--branch-cutoff-stats`,
   `--branch-subtree-history` and `--branch-dual-degeneracy` only report;
 - `--tree-cuts` tightens bounds, and needs `--parallel-tree-cuts`, or
-  `--tree-cut-propagation` in the deterministic mode;
-- `--submip-rows` finds points, by sub-MIPs from the incumbent as RINS's. As those,
-  it runs in the serial tree only: the workers have no turn in which one of them
-  solves a sub-MIP, and no shared count of the iterations that limit them.
+  `--tree-cut-propagation` in the deterministic mode.
 
 A sub-MIP always runs on one thread, so it has all of these that its own defaults
 turn on.
@@ -130,11 +128,23 @@ turn on.
   smaller on four models and the same on the other 16.
   The time ratio, 0.92 with a standard error of 15 %, rests on n2seq36q too:
   0.997 without it, a reading made after the result.
+- **Sub-MIPs on columns linked by rows are on for their points on lot sizing**
+  (#1178, `--submip-rows`), in the solve's own tree only. On 15 `lotsize`
+  models of the third test set, one run each, 120 s, one thread: points 1.42 %
+  better on the mean, 0.66 % without the model that gains most, and one worse.
+  The seven whose point moved are those whose default logs were read before the
+  change was written; both arms solve the other eight. The pool, 45 models with
+  two copies each, shows no harm rather than a gain: 57 of 90 runs solved with it
+  and without, time ratio 1.006 with a standard error of 2.1 %, and a mean gap of
+  12.18 against 12.45 %, a difference that rests on three models and is smaller
+  than the one between main's own two copies. gsvm2rl3 takes 1.4 times as long on
+  both of its copies, with 24 % of its work in these sub-MIPs.
 - **Sub-MIPs have a whole solve's defaults** (#1094,
   `--submip-defaults-share 0.01`), all but the tableau cuts, #1108's four, a
   clique table above 2000 binaries, the root restart, the cut LPs' cost
-  perturbations, the aggregator's long pass (#1119) and the dominated columns
-  on covering models (#1137). It passed #909's rule at one thread, on the panel and on 27
+  perturbations, the aggregator's long pass (#1119), the dominated columns
+  on covering models (#1137) and the sub-MIPs on columns linked by rows (#1178),
+  which the tree itself leaves out in a sub-MIP. It passed #909's rule at one thread, on the panel and on 27
   held-out models, but no gain in the gap is shown: without one of the 81
   held-out copies (supportcase7-p2) and the two on which an arm was killed past
   the time limit, the mean gap is 54.79 against main's 54.45 %, and by copy 11

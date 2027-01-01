@@ -499,6 +499,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 \EndIf
 \For{each node of the tree, once there is an $x^*$}
   \State RINS sub-MIP, at least $100 \cdot 2^r$ nodes after the last, $r$ its failures in a row, if $H$ is within about 5\%
+  \State linked-columns sub-MIP, at least 100 nodes after the last, under the same limit on $H$
 \EndFor
 \end{algorithmic}
 \end{algorithm}
@@ -515,6 +516,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | Reduced-cost and [RENS](https://doi.org/10.1007/s12532-013-0060-9) sub-MIPs | after the roundings, also without an incumbent | branch-and-cut on the neighbourhood, at most 200 nodes |
 | RINS LP | in a tree on several threads, with an incumbent, at least 64 nodes after the last | one short LP on $N_{\mathrm{RINS}}$, then rounding |
 | [RINS](https://doi.org/10.1007/s10107-004-0518-7) sub-MIP | in a tree on one thread, with an incumbent | branch-and-cut on $N_{\mathrm{RINS}}$ at the node's LP point |
+| Linked-columns sub-MIP | in a tree on one thread, with an incumbent | branch-and-cut with the integer columns nearest to a drawn one over the rows left free, and the others fixed at $x^*$ |
 
 | Name | Default | Options |
 |---|---|---|
@@ -528,7 +530,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | `--root-heur-max-int-vars` | 96 | integer columns |
 | `--root-submip` | on | on, off; off also turns off `--submip-rins` and `--submip-rows` |
 | `--submip-rins` | on | on, off |
-| `--submip-rows` | off | on, off; on also runs, in a tree on one thread, sub-MIPs that leave integer columns linked by rows free and fix the others at $x^*$ |
+| `--submip-rows` | on | on, off |
 | `--submip-defaults-share` | 0.01 | share of the work so far that a sub-MIP's root cuts may use; 0 gives sub-MIPs a plain cut loop, fewer reductions and a simpler branching rule |
 | `--submip-stall-nodes` | 12 | nodes in a row without a better estimate; 0 for no limit |
 | `--seed` | 1 | seed of the heuristics |
@@ -558,7 +560,7 @@ With $p$ threads, the deterministic mode takes up to $p$ nodes at a time from on
 - The default is one thread. More need a build with oneTBB, which the Python package is not, and are capped at the machine's logical processors. Without oneTBB a higher `--threads` gives a warning, and the search is the one of a single thread.
 - The deterministic mode repeats its search at the same number of threads, unless a time limit ends it. Another number of threads searches another tree.
 - In the opportunistic mode a thread takes its next node as soon as it is free and sees the newest incumbent and pseudocosts, so runs differ. A thread that finds $Q$ empty stops, unless `--persistent-tree-workers` is given.
-- Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no new cuts at tree nodes, no dives for a first incumbent, the RINS LP in place of the RINS sub-MIPs and no removal of slack root cuts, and no tree presolve in the deterministic mode.
+- Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no new cuts at tree nodes, no dives for a first incumbent, the RINS LP in place of the sub-MIPs in the tree and no removal of slack root cuts, and no tree presolve in the deterministic mode.
 
 | Name | Default | Options |
 |---|---|---|

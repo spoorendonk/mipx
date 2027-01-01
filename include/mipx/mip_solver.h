@@ -615,7 +615,8 @@ public:
     /// Run a second kind of sub-MIP at the nodes of the solve's own serial tree:
     /// free the integer columns nearest to a drawn one over the rows, fix the others
     /// at the incumbent, with no LP before the sub-MIP. Under RINS's LP iteration
-    /// limit, which counts both. Off with setRootSubMipsEnabled(false).
+    /// limit, which counts both. On by default. Off with
+    /// setRootSubMipsEnabled(false).
     void setSubMipRowsEnabled(bool enabled) { submip_rows_enabled_ = enabled; }
     [[nodiscard]] bool getSubMipRowsEnabled() const { return submip_rows_enabled_; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
@@ -2347,7 +2348,8 @@ private:
     bool submip_rins_own_allowance_ = false;
     // Off: with the own allowance, fresh models' gaps moved by noise only (#971).
     bool submip_rins_iteration_limit_ = false;
-    bool submip_rows_enabled_ = false;
+    // On: better points on lot sizing, and no harm shown on the pool (#1178).
+    bool submip_rows_enabled_ = true;
     Int stall_node_limit_ = 0;
     std::optional<Int> lp_iteration_limit_;
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
