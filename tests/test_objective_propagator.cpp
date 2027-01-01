@@ -271,7 +271,8 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     off.setNumThreads(1);
     off.setGapTolerance(0.0);
     off.setCutsEnabled(false);
-    off.setRootRestart(false);  // It closes the model without a tree.
+    off.setRootRestart(false);                 // It closes the model without a tree.
+    off.setNodePropagationLoopEnabled(false);  // It propagates the cutoff itself.
     off.setObjectivePropagationEnabled(false);
     off.load(lp);
     const auto off_result = off.solve();
@@ -286,6 +287,7 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     on.setGapTolerance(0.0);
     on.setCutsEnabled(false);
     on.setRootRestart(false);  // It closes the model without a tree.
+    on.setNodePropagationLoopEnabled(false);
     on.setObjectivePropagationEnabled(true);
     on.load(lp);
     const auto on_result = on.solve();
@@ -303,6 +305,7 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     by_default.setGapTolerance(0.0);
     by_default.setCutsEnabled(false);
     by_default.setRootRestart(false);
+    by_default.setNodePropagationLoopEnabled(false);
     by_default.load(lp);
     const auto default_result = by_default.solve();
     REQUIRE(default_result.status == Status::Optimal);

@@ -1983,6 +1983,7 @@ TEST_CASE("Native SOS2 prunes support forced by pre-LP row bounds", "[lp_problem
     solver.setTreePresolveAutoTuning(false);
     solver.setTreePresolveControls(2, 1, 1);
     solver.setPreLpPropagationBoundsEnabled(true);
+    solver.setNodePropagationLoopEnabled(false);  // It leaves SOS2 nothing to prune.
     solver.setSos2NativeBranching(true);
     solver.setSos2Propagation(true);
     solver.load(lp);

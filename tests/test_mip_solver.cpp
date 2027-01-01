@@ -278,6 +278,7 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
     solver.setStrongBranchingEnabled(false);
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setNodePropagationLoopEnabled(false);  // Its tree has no override.
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
@@ -2133,7 +2134,9 @@ TEST_CASE("MipSolver: tree cut deductions stay within their node and batch",
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
 
     MipSolver solver;
-    solver.setNodeCliquePropagation(false);  // It makes the fixings that this test counts.
+    // These make the fixings that this test counts.
+    solver.setNodeCliquePropagation(false);
+    solver.setNodePropagationLoopEnabled(false);
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setSymmetryEnabled(false);
@@ -4367,6 +4370,7 @@ TEST_CASE("MipSolver: bound conflicts learn and tighten serial nodes", "[mip][co
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setNodePropagationLoopEnabled(false);  // Its rows leave the clauses no bound.
     solver.load(buildSearchStagnationMip());
 
     REQUIRE(solver.solve().status == Status::Infeasible);
@@ -4420,6 +4424,7 @@ TEST_CASE("MipSolver: bound conflicts preserve a feasible optimum", "[mip][confl
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setNodePropagationLoopEnabled(false);  // Its rows leave the clauses no bound.
     solver.load(lp);
     const auto baseline = solver.solve();
     REQUIRE(baseline.status == Status::Optimal);
@@ -4451,6 +4456,7 @@ TEST_CASE("MipSolver: the conflict back-off learns at fewer nodes while conflict
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setNodePropagationLoopEnabled(false);  // Its rows leave the clauses no bound.
     solver.load(buildSearchStagnationMip());
     REQUIRE(solver.solve().status == Status::Infeasible);
     const auto always = solver.getConflictStats();
@@ -7245,6 +7251,7 @@ TEST_CASE("MipSolver: conflict restarts preserve open nodes and learned state",
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setPreRootLocalMipEnabled(false);
     solver.setBoundConflictLearningEnabled(true);
+    solver.setNodePropagationLoopEnabled(false);  // Its rows leave the clauses no bound.
     solver.setGapTolerance(0.0);
     // Fix the queue order so that a policy reset consumes activity without
     // changing which nodes, clauses, and pseudocost observations we see.
@@ -7399,7 +7406,8 @@ TEST_CASE("MipSolver: serial restarts prefer an incumbent-compatible path", "[mi
     solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     // The tree below is this score's, not the default's (#915).
     solver.setBranchScoreMode(BranchScoreMode::LargerGain);
-    solver.setInheritBoundsEnabled(false);  // Nor does it inherit bounds (#929).
+    solver.setInheritBoundsEnabled(false);        // Nor does it inherit bounds (#929).
+    solver.setNodePropagationLoopEnabled(false);  // Nor keep a node's row bounds.
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setCutsEnabled(false);

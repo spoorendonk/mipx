@@ -395,7 +395,7 @@ $$
 \begin{algorithmic}
 \State apply the bounds of the branching, the symmetry, the root cutoff and the parent
 \State propagate the cliques of the columns they fix
-\State propagate rows, to prune and to learn conflicts only
+\State propagate rows, cliques, the cutoff and the learned conflicts in turn
 \State solve the LP for $\bar x$, $z$ and $d$
 \If{tree presolve is due}
   \State propagate rows, cliques and the cutoff
@@ -410,6 +410,7 @@ $$
 ```
 
 - Rows are propagated first, then cliques (at most one of their binaries is 1), then the cutoff, until no bound moves by more than 1e-8. The limits are 100 visits per row on average and 32 passes of the cutoff. A finite bound of a continuous column is replaced only if it tightens by more than 1e-3 and by at least 30% of the column's range.
+- Before the node LP, the learned conflicts are read again after the rows until neither tightens a bound, and the LP and the children get the bounds of the integer columns. Where no conflicts are learned from propagation, as by default on more than one thread, nothing but the cliques is propagated before the LP.
 - Tree presolve runs only on models without continuous columns, down to depth 24, at every third depth or with at least 8 fractional columns, and less often where it has tightened little. All-binary models with at most 512 rows and 512 columns get it at depth 6 only.
 - Each new incumbent propagates its cutoff from the root's bounds once, and the result holds at all nodes. Children start from the integer bounds that their parent tightened.
 - After the root, an incumbent also allows reduced-cost fixing for the whole tree, and up to 3 passes of cutoff probing, which repeat while they tighten the root LP.
@@ -462,7 +463,7 @@ $$
 | `--conflicts` | on | on, off |
 | `--bound-conflict-learning` | on | on, off |
 | `--conflict-replay` | off | on, off: where a conflict rests on a bound of `--inherit-bounds`, propagate the node again without those and learn from that |
-| `--node-propagation-loop` | off | on, off: before a node's LP, propagate rows and learned conflicts in turn until neither tightens a bound, and keep the integer bounds |
+| `--node-propagation-loop` | on | on, off: before a node's LP, propagate rows and learned conflicts in turn until neither tightens a bound, and keep the integer bounds |
 | `--conflict-ray-shortening` | off | on, off |
 | `--conflict-back-off` | off | on, off: learn at fewer nodes while conflicts prune and tighten little |
 | `--conflict-lp-proofs` | off | on, off |

@@ -806,7 +806,9 @@ TEST_CASE("Systematic probing publishes unique global facts and uses them in the
     }
 
     MipSolver solver;
-    solver.setNodeCliquePropagation(false);  // It makes the fixings that this test counts.
+    // These make the fixings that this test counts.
+    solver.setNodeCliquePropagation(false);
+    solver.setNodePropagationLoopEnabled(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);
@@ -1122,6 +1124,7 @@ TEST_CASE("Rapid learning imports a two-decision conflict into the main tree",
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setNodePropagationLoopEnabled(false);  // Its rows leave the conflict no bound.
     solver.setTreePresolveEnabled(false);
     solver.setGapTolerance(0);
     solver.setCutoffProbing(false);

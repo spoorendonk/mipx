@@ -3945,8 +3945,10 @@ TEST_CASE("Validity: conflicts learned on mixed models keep the enumerated optim
         }
         lp.matrix = SparseMatrix(num_rows, lp.num_cols, std::move(entries));
         const Enumeration e = enumerate(lp);
-        for (const bool lp_proofs : {false, true}) {
-            INFO("model " << t << " LP proofs " << lp_proofs << ":\n" << describe(lp));
+        for (const auto& [lp_proofs, loop] : {std::pair{false, false}, std::pair{true, false},
+                                              std::pair{false, true}, std::pair{true, true}}) {
+            INFO("model " << t << " LP proofs " << lp_proofs << " loop " << loop << ":\n"
+                          << describe(lp));
             MipSolver solver;
             solver.setVerbose(false);
             solver.setNumThreads(1);
@@ -3958,11 +3960,13 @@ TEST_CASE("Validity: conflicts learned on mixed models keep the enumerated optim
             solver.setProbeUntilBestReliable(false);
             solver.setNodeCliquePropagation(false);
             solver.setConflictLpProofsEnabled(lp_proofs);
+            solver.setNodePropagationLoopEnabled(loop);
             solver.load(lp);
             const auto result = solver.solve();
             const auto& stats = solver.getConflictStats();
             learned += stats.bound_conflicts_learned;
-            reused += stats.bound_conflict_tightenings + stats.bound_conflict_cutoffs;
+            // The loop's rows leave the clauses little to add.
+            reused += loop ? 0 : stats.bound_conflict_tightenings + stats.bound_conflict_cutoffs;
             combined += stats.lp_combined_proofs_learned;
             literals += stats.bound_conflict_literals;
             path_literals += stats.bound_conflict_path_literals;
@@ -4037,19 +4041,25 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
         }
         // Inherited bounds hold what the conflicts found for the parent (#929),
         // and the step of z, integral in a best solution, closes most of the
-        // tree (#999), so the counts are taken without them.
+        // tree (#999), so the counts are taken without them, and without the
+        // propagation loop, whose rows leave the conflicts no bound.
         struct Config {
             bool lp_proofs;
             bool inherit;
             bool integrality;
             bool keep = false;
+            bool loop = true;
         };
-        for (const auto& [lp_proofs, inherit, integrality, keep] :
-             {Config{false, false, false}, Config{false, true, false}, Config{true, true, false},
-              Config{false, false, true}, Config{true, true, true},
-              Config{false, true, false, true}, Config{true, true, true, true}}) {
+        for (const auto& [lp_proofs, inherit, integrality, keep, loop] :
+             {Config{false, false, false, false, false}, Config{false, false, false},
+              Config{false, true, false, false, false}, Config{false, true, false},
+              Config{true, true, false, false, false}, Config{true, true, false},
+              Config{false, false, true, false, false}, Config{false, false, true},
+              Config{true, true, true, false, false}, Config{true, true, true},
+              Config{false, true, false, true, false}, Config{true, true, true, true, false}}) {
             INFO("model " << t << " LP proofs " << lp_proofs << " inherit " << inherit
-                          << " integrality " << integrality << " keep " << keep << ":\n"
+                          << " integrality " << integrality << " keep " << keep << " loop " << loop
+                          << ":\n"
                           << describe(lp));
             MipSolver solver;
             solver.setVerbose(false);
@@ -4063,6 +4073,7 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             solver.setInheritBoundsEnabled(inherit);
             solver.setObjectiveIntegralityEnabled(integrality);
             solver.setPreLpPropagationBoundsEnabled(keep);
+            solver.setNodePropagationLoopEnabled(loop);
             solver.load(lp);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
@@ -4070,7 +4081,7 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             CHECK(pointFeasible(lp, result.solution, kFeasTol));
             CHECK_THAT(result.objective, WithinAbs(best, 10 * kObjTol));
             const auto& stats = solver.getConflictStats();
-            if (!lp_proofs && !inherit && !integrality) {
+            if (!lp_proofs && !inherit && !integrality && !loop) {
                 learned += stats.bound_conflicts_learned;
                 reused += stats.bound_conflict_tightenings + stats.bound_conflict_cutoffs;
             }
@@ -4089,6 +4100,7 @@ TEST_CASE("Validity: kept row bounds beside a wide continuous column keep the op
     std::mt19937 rng(1121);
     std::int64_t kept_columns = 0;
     std::int64_t dropped_columns = 0;
+    std::array<std::int64_t, 2> loop_fixings{};
     Int optimal = 0;
     for (int t = 0; t < 60; ++t) {
         constexpr Index cols = 6;
@@ -4151,8 +4163,9 @@ TEST_CASE("Validity: kept row bounds beside a wide continuous column keep the op
         optimal += best < kInf;
         INFO("model " << t << ":\n" << describe(lp));
         for (const Int threads : {1, 3}) {
-            for (const bool keep : {false, true}) {
-                CAPTURE(threads, keep);
+            for (const auto& [keep, loop] :
+                 {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+                CAPTURE(threads, keep, loop);
                 MipSolver solver;
                 solver.setVerbose(false);
                 solver.setNumThreads(threads);
@@ -4160,10 +4173,16 @@ TEST_CASE("Validity: kept row bounds beside a wide continuous column keep the op
                 solver.setCutsEnabled(false);
                 solver.setPresolve(false);
                 solver.setPreLpPropagationBoundsEnabled(keep);
+                solver.setNodePropagationLoopEnabled(loop);
+                solver.setParallelConflicts(loop);
                 solver.load(lp);
                 const auto result = solver.solve();
-                (keep ? kept_columns : dropped_columns) +=
-                    solver.getLpStats().inherited_bound_columns;
+                if (loop) {
+                    loop_fixings[threads > 1] += solver.getLpStats().pre_lp_propagation_fixings;
+                } else {
+                    (keep ? kept_columns : dropped_columns) +=
+                        solver.getLpStats().inherited_bound_columns;
+                }
                 if (best == kInf) {
                     CHECK(result.status == Status::Infeasible);
                     continue;
@@ -4179,6 +4198,8 @@ TEST_CASE("Validity: kept row bounds beside a wide continuous column keep the op
     CHECK(optimal > 20);
     // The children start from the bounds that their parent kept.
     CHECK(kept_columns > dropped_columns);
+    CHECK(loop_fixings[0] > 0);
+    CHECK(loop_fixings[1] > 0);
 }
 
 TEST_CASE("Validity: explained reduced-cost fixings hold at every point within the cutoff",
@@ -4514,8 +4535,10 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
     const auto config = GENERATE(
         Config{1, ParallelMode::Deterministic, true}, Config{1, ParallelMode::Deterministic, false},
         Config{3, ParallelMode::Deterministic, true}, Config{3, ParallelMode::Opportunistic, true});
-    const bool keep = GENERATE(false, true);
-    CAPTURE(config.threads, config.mode, config.continuous, keep);
+    // The loop keeps the row bounds itself, so each is on alone.
+    const auto [keep, loop] =
+        GENERATE(std::pair{false, false}, std::pair{true, false}, std::pair{false, true});
+    CAPTURE(config.threads, config.mode, config.continuous, keep, loop);
     std::mt19937 rng(8280);
     MipConflictStats total;
     for (int t = 0; t < 36; ++t) {
@@ -4586,6 +4609,7 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
             solver.setBoundConflictLearningEnabled(t / 3 % 3 != 1);
             solver.setConflictRayShorteningEnabled(t / 3 % 3 != 2);
             solver.setPreLpPropagationBoundsEnabled(keep);
+            solver.setNodePropagationLoopEnabled(loop);
             solver.load(lp);
             const auto result = solver.solve();
             const auto& stats = solver.getConflictStats();

@@ -14,8 +14,9 @@ solver default, the sparse storage, BLAS or SIMD code.
   lifts the fence, or adds other propagation or presolve on mixed models, ships
   with checks against the `.solu` references (the instance gate, see
   `tests/perf/README.md`). Two passes do propagate rows there: the one before
-  the node LP, whose bounds on integer columns `--pre-lp-propagation-bounds`
-  keeps, as rounding makes those safe, and the one after reduced-cost fixing.
+  the node LP, whose bounds on integer columns `--node-propagation-loop` (on) and
+  `--pre-lp-propagation-bounds` keep, as rounding makes those safe, and the one
+  after reduced-cost fixing.
 - **Do not widen the gate on the root portfolio's LP heuristics by default
   without new measurements.** The gate skips them at a root with more than 12
   fractional integer columns or more than 96 integer columns. In March 2026,
@@ -40,6 +41,7 @@ On by default at one thread:
 | Feature | Gives | On several threads |
 |---|---|---|
 | Conflict learning, all kinds | saves time: prunes and fixes | with `--parallel-conflicts` (off) |
+| Rows and learned conflicts in turn before a node's LP (`--node-propagation-loop`) | tightens bounds and saves time | with `--parallel-conflicts` (off): each worker in a domain of its own, and it credits the clauses it used through its buffer |
 | Cuts at tree nodes (`--node-cuts`, `--node-tableau-cuts`) | tightens bounds | never |
 | The root's cuts in the tree's LPs | tightens bounds | with `--parallel-root-cuts` (off) |
 | Taking slack root cuts out of the LP and putting them back (`--root-cut-removal`) | saves time: smaller LPs | never |
@@ -60,9 +62,7 @@ Opt-in, and without effect on several threads unless the entry says otherwise:
   `--systematic-probing`, `--root-rapid-learning` and `--root-lp-lookahead` find at
   the root save time (their bounds are kept). `--conflict-lp-proofs`,
   `--conflict-ray-shortening`, `--conflict-replay` (the worker propagates again in
-  a domain of its own), `--node-propagation-loop` (likewise, and it credits the
-  clauses it used through the worker's buffer) and `--conflict-activity-branching`
-  do work with it
+  a domain of its own) and `--conflict-activity-branching` do work with it
   (the workers read the scores of the last from their snapshot);
 - restarts, which save time by a smaller tree: `--conflict-restart-threshold`,
   `--geometric-restarts`, `--incumbent-guided-restarts`,
@@ -149,6 +149,18 @@ turn on.
   On the pool, 45 models with two copies each, 56 of 90 runs are solved with it
   and without, at a time ratio of 1.013 with a standard error of 2.8 % and a mean
   gap 0.15 points higher with a standard error of 0.15.
+- **Rows and clauses in turn before a node's LP are on for job shop**
+  (#1190, `--node-propagation-loop`). On six job shops, one run each, 120 s, one
+  thread: 0.17 of the nodes and 0.38 of the CPU time at the same bound, better on
+  all six, and four solved against three. The check on 26 other models, one
+  permuted copy each, solves 25 with it and the same 25 without, at a time ratio
+  of 1.005 with a standard error of 4.5 % and 0.994 of the instructions with one
+  of 3.7 %. One is a flexible job shop, fjspeasy01i; without it the time ratio is
+  1.002. So it excludes a large loss there, not one of a few percent. The
+  pool's part of it is at 1.067, error 5.9 %, most of it ic97_tension, at twice the
+  nodes and 2.22 times the time. Sub-MIPs learn no 1-UIP conflicts, so they have no
+  loop. With the loop on, `--conflict-replay` learned nothing on the 20 small
+  models of its test, which turns the loop off.
 - **The root LP's work cap stays at 1e10 for every model** (#1185,
   `--root-lp-work-cap`). Location models with 100 facilities and 1000 customers
   reach it, and 1e9 ends their root LP with 18 to 29 % fewer instructions. Over

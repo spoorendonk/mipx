@@ -1634,10 +1634,11 @@ TEST_CASE("CLI: --root-lp-folding reaches the root LP", "[cli][mip]") {
 
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
     // A root restart, cutoff probing or the objective's step (#999) closes the
-    // model without a tree, and the default score leaves no plunge in it (#915).
+    // model without a tree, and the default score leaves no plunge in it (#915),
+    // nor do the bounds of the node propagation loop.
     const std::string flags =
         "--no-cuts --no-root-restart --no-cutoff-probing --no-objective-integrality "
-        "--branch-score max";
+        "--branch-score max --no-node-propagation-loop";
     const auto off = runFeatures(flags);
     const auto on = runFeatures(flags + " --plunge-depth 4");
     const auto toggled = runFeatures(flags + " --plunge-depth 4 --no-plunge");

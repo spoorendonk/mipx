@@ -399,6 +399,7 @@ TEST_CASE("A node with both sides of a column refuted is pruned", "[mip][refuted
             MipSolver solver;
             configure(solver, mode, tighten);
             solver.setSymmetryEnabled(false);
+            solver.setNodePropagationLoopEnabled(false);  // It leaves no such node.
             solver.load(lp);
             const auto result = solver.solve();
             CHECK(result.status == Status::Infeasible);

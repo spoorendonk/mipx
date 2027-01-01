@@ -464,7 +464,7 @@ Conflicts and restarts in the tree (MIP):
                                           node's LP, and keep the bounds. Needs
                                           --bound-conflict-learning, and --parallel-conflicts on
                                           more than one thread. No effect where --reconvergence-cuts
-                                          works (default off)
+                                          works (default on)
   --[no-]conflict-ray-shortening          Shorten conflicts with the LP's infeasibility proof
                                           (default off)
   --[no-]conflict-lp-proofs               Learn from LP proofs of infeasibility and cutoff. Serial

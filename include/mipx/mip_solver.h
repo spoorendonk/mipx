@@ -734,7 +734,7 @@ public:
     /// the LP and the children. Otherwise the learned conflicts are read once,
     /// before the rows. Needs setBoundConflictLearningEnabled and, with more than
     /// one thread, setParallelConflicts. No effect while
-    /// setReconvergenceCutsEnabled has one. Off by default.
+    /// setReconvergenceCutsEnabled has one. On by default.
     void setNodePropagationLoopEnabled(bool enabled) { node_propagation_loop_enabled_ = enabled; }
     /// Collect extra comparison counters for serial conflict benchmarks.
     void setConflictBenchStats(bool enabled) { conflict_bench_stats_ = enabled; }
@@ -2393,7 +2393,7 @@ private:
     bool conflict_bench_stats_ = false;
     bool conflict_back_off_enabled_ = false;
     bool conflict_replay_enabled_ = false;
-    bool node_propagation_loop_enabled_ = false;
+    bool node_propagation_loop_enabled_ = true;
     bool rapid_learning_bench_stats_ = false;
     bool bound_reasons_enabled_ = false;
     // On since #1108, as one package with the probing until the best column is

@@ -590,8 +590,10 @@ TEST_CASE("ImpliedIntegers: the optimum with marked columns' bounds rounded",
 TEST_CASE("ImpliedIntegers: conflicts and fixings on rounded bounds keep the optimum",
           "[implint][conflicts]") {
     const Int threads = GENERATE(1, 3);
-    const bool pre_lp_bounds = GENERATE(false, true);
-    CAPTURE(threads, pre_lp_bounds);
+    // The loop keeps the row bounds itself, so each is on alone.
+    const auto [pre_lp_bounds, loop] =
+        GENERATE(std::pair{false, false}, std::pair{true, false}, std::pair{false, true});
+    CAPTURE(threads, pre_lp_bounds, loop);
     std::mt19937 rng(11501);
     Int feasible = 0;
     Int fixings = 0;
@@ -613,6 +615,7 @@ TEST_CASE("ImpliedIntegers: conflicts and fixings on rounded bounds keep the opt
             solver.setBoundConflictLearningEnabled(t % 3 != 1);
             solver.setConflictRayShorteningEnabled(t % 3 != 2);
             solver.setPreLpPropagationBoundsEnabled(pre_lp_bounds);
+            solver.setNodePropagationLoopEnabled(loop);
             solver.setImpliedIntegerBounds(true);
             solver.load(model.lp);
             const auto result = solver.solve();

@@ -352,10 +352,12 @@ TEST_CASE("No learned clause cuts off a point it should keep", "[mip][conflicts]
                                    Learning::Rays, Learning::LpProofs, Learning::All);
     const auto mode = kTreeModes[GENERATE(0, 1, 2, 3)];
     // The bounds of the pass before the LP reach it, and later passes go on
-    // from that pass's propagator and its reasons (#1121).
-    const bool keep = GENERATE(false, true);
+    // from that pass's propagator and its reasons (#1121). The loop keeps them
+    // itself, so each is on alone.
+    const auto [keep, loop] =
+        GENERATE(std::pair{false, false}, std::pair{true, false}, std::pair{false, true});
     CAPTURE(static_cast<int>(learning), mode.threads, static_cast<int>(mode.parallel),
-            mode.batch_branching, keep);
+            mode.batch_branching, keep, loop);
     std::int64_t inherited = 0;
     Int fallbacks = 0;
     Int loose = 0;
@@ -369,6 +371,7 @@ TEST_CASE("No learned clause cuts off a point it should keep", "[mip][conflicts]
                 MipSolver solver;
                 configure(solver, mode, learning, inherit);
                 solver.setPreLpPropagationBoundsEnabled(keep);
+                solver.setNodePropagationLoopEnabled(loop);
                 solver.setLpObjectiveCutoffEnabled(lp_cutoff);
                 solver.load(model.lp);
                 const auto result = solver.solve();
@@ -435,6 +438,7 @@ TEST_CASE("A conflict on an inherited bound is learned from a replay of the node
             configure(solver, mode, learning, true);
             solver.setPreLpPropagationBoundsEnabled(keep);
             solver.setConflictReplayEnabled(replay);
+            solver.setNodePropagationLoopEnabled(false);  // It leaves no such conflict.
             solver.setConflictBenchStats(true);
             // Its rows order the three equal columns, and a clause that follows
             // from them cuts off points of the model as it was given.

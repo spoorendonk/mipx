@@ -47,7 +47,7 @@ struct ConflictOptions : OptionGroup {
          "Propagate rows and learned conflicts in turn before a node's LP, and keep the bounds. "
          "Needs --bound-conflict-learning, and --parallel-conflicts on more than one thread. No "
          "effect where --reconvergence-cuts works"},
-        false,
+        true,
         &MipSolver::setNodePropagationLoopEnabled};
     Option<bool> conflict_ray_shortening{
         *this,
