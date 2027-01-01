@@ -80,7 +80,8 @@ struct MipRootLpLookaheadStats;
 struct MipCliqueStats;
 struct MipSolverStats;
 
-class ConflictWatchIndex;
+class ClauseWatchIndex;
+class PathWatchIndex;
 class DeferredFixings;
 class SlackCutPool;
 class NodeCutSeparator;
@@ -716,7 +717,13 @@ public:
     void setConflictBranchOverrideEnabled(bool enabled) {
         conflict_branch_override_enabled_ = enabled;
     }
-    /// Index learned path no-goods in the serial tree. Off by default.
+    /// Find the learned conflicts that act at a node by the bounds that changed
+    /// there, not by reading them all: path no-goods, and the scoped ones that
+    /// setNodePropagationLoopEnabled() or setConflictReplayEnabled() propagates,
+    /// these only when the pool is large enough for it to save work. The search
+    /// stays the same where the work limit of that propagation does not stop it
+    /// and setConflictBackOffEnabled(), which counts what is read, is off.
+    /// No effect with more than one thread. Off by default.
     void setConflictWatchesEnabled(bool enabled) { conflict_watches_enabled_ = enabled; }
     /// Learn conflicts at fewer nodes of the serial tree, down to one in 64, while
     /// they tighten and close little for their work. The other nodes still count
@@ -763,9 +770,9 @@ public:
     static constexpr Int kDefaultConflictMaxAge = 64;
     void setConflictMaxAge(Int nodes) { conflict_max_age_ = nodes; }
     [[nodiscard]] Int getConflictMaxAge() const { return conflict_max_age_; }
-    /// Hold at most this many learned conflicts, at least one. Every node reads
-    /// them all, so a large pool costs time at each. A sub-MIP keeps the defaults
-    /// of both.
+    /// Hold at most this many learned conflicts, at least one. A large pool costs
+    /// time at every node, less with setConflictWatchesEnabled(). A sub-MIP keeps
+    /// the defaults of both.
     static constexpr Int kDefaultConflictPoolSize = 512;
     void setConflictPoolSize(Int conflicts) {
         conflict_max_pool_size_ = std::max<Int>(1, conflicts);
@@ -2189,7 +2196,8 @@ private:
         bool rapid_learning = false;
         /// It was used at an age that the default limit would have dropped it at.
         bool used_late = false;
-        std::uint64_t watch_id = 0;
+        /// Its slot in path_watches_ or, with a scope, in clause_watches_.
+        std::uint32_t watch_slot = 0;
         std::optional<BoundReasonScope> bound_scope;
         Int lbd = 0;
         /// Set on publication, increasing, so the pool is sorted by it.
@@ -2542,7 +2550,11 @@ private:
     std::vector<ConflictClause> conflict_pool_{};
     std::uint64_t last_conflict_id_ = 0;
     std::vector<ConflictClause> conflict_clause_pool_{};
-    std::unique_ptr<ConflictWatchIndex> conflict_watches_;
+    std::unique_ptr<PathWatchIndex> path_watches_;
+    std::unique_ptr<ClauseWatchIndex> clause_watches_;
+    // To read a smaller pool whole takes fewer instructions than to go through
+    // the changed bounds: they are even at about 48 clauses.
+    std::size_t min_watched_pool_ = 64;
     std::size_t conflict_clause_pool_limit_ = 256;
     std::size_t conflict_clause_capacity_limit_ = 4096;
     std::vector<Real> conflict_scores_{};

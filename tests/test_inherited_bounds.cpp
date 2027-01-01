@@ -614,6 +614,76 @@ TEST_CASE("Learned clauses kept without an age limit are used late and keep the 
     }
 }
 
+TEST_CASE("Reading only the watched clauses keeps the search of a full scan",
+          "[mip][conflicts][inherit]") {
+    const bool replay = GENERATE(false, true);
+    // With 3, a solve goes from the one way of reading to the other and back.
+    const std::size_t least = GENERATE(0, 3);
+    CAPTURE(replay, least);
+    std::uint64_t scanned = 0;
+    std::uint64_t read = 0;
+    std::int64_t tightenings = 0;
+    Int cutoffs = 0;
+    Int purged = 0;
+    for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+        const Model model(seed, /*apart=*/true);
+        for (const auto& [age, pool] :
+             {std::pair{MipSolver::kDefaultConflictMaxAge, MipSolver::kDefaultConflictPoolSize},
+              std::pair{-1, 10000}, std::pair{-1, 3}, std::pair{2, 10000}}) {
+            CAPTURE(seed, age, pool);
+            const auto run = [&](bool watches) {
+                MipSolver solver;
+                configure(solver, kTreeModes[0], Learning::All, /*inherit=*/true);
+                solver.setConflictReplayEnabled(replay);
+                // Without the loop every conflict on an inherited bound is replayed.
+                solver.setNodePropagationLoopEnabled(!replay);
+                solver.setConflictWatchesEnabled(watches);
+                test::MipSolverConflictAccess::setMinWatchedPool(solver, least);
+                solver.setConflictMaxAge(age);
+                solver.setConflictPoolSize(pool);
+                solver.load(model.lp);
+                const auto result = solver.solve();
+                const auto& stats = solver.getConflictStats();
+                auto loops = stats.node_loops;
+                auto replays = stats.replays;
+                // The work limit counts what is read, so it must stop neither.
+                CHECK(loops.limited + replays.limited == 0);
+                (watches ? read : scanned) += std::exchange(loops.clause_literals, 0) +
+                                              std::exchange(replays.clause_literals, 0);
+                tightenings += loops.clause_tightenings;
+                cutoffs += stats.bound_conflict_cutoffs;
+                purged += stats.purged;
+                std::vector<std::tuple<std::uint64_t, Int, Int, std::size_t>> clauses;
+                for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
+                    clauses.emplace_back(clause.id, clause.age, clause.hits,
+                                         clause.literals.size());
+                }
+                return std::tuple{result.status,
+                                  result.objective,
+                                  result.nodes,
+                                  result.lp_iterations,
+                                  loops,
+                                  replays,
+                                  stats.learned,
+                                  stats.reused,
+                                  stats.purged,
+                                  stats.bound_conflict_tightenings,
+                                  stats.bound_conflict_cutoffs,
+                                  clauses};
+            };
+            CHECK((run(true) == run(false)));
+        }
+    }
+    CAPTURE(scanned, read, tightenings, cutoffs, purged);
+    CHECK(read > 0);
+    if (!replay) {
+        CHECK(read < scanned);  // The replays here meet only a few clauses each.
+    }
+    CHECK(cutoffs > 0);
+    CHECK(purged > 0);
+    CHECK((tightenings > 0) == !replay);
+}
+
 TEST_CASE("The loop before the LP shares its domain with the other node passes",
           "[mip][conflicts][inherit]") {
     // With the back-off, nodes with and without the loop take turns in one

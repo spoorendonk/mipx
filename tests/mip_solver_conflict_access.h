@@ -13,6 +13,10 @@ struct MipSolverConflictAccess {
     static void setBackOffWindow(MipSolver& solver, std::uint64_t work) {
         solver.conflict_back_off_window_ = work;
     }
+    /// The pool size from which the clauses are read by their watches.
+    static void setMinWatchedPool(MipSolver& solver, std::size_t clauses) {
+        solver.min_watched_pool_ = clauses;
+    }
 };
 
 }  // namespace mipx::test

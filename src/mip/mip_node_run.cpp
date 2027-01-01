@@ -2,6 +2,7 @@
 
 #include "../heuristics/common.h"
 #include "conflict_ray.h"
+#include "conflict_watches.h"
 #include "mipx/bound_conflict.h"
 #include "mipx/cut_pool.h"
 #include "mipx/work_units.h"
@@ -358,7 +359,108 @@ MipSolver::NodeRun::ClausePass MipSolver::NodeRun::propagateWithClauses(
         DomainPropagator::kMaxRowRounds * rows, std::numeric_limits<Int>::max()));
     const auto row_length = s.meanRowLength();
     std::uint64_t uncharged = 0;
+    const auto charge = [&](std::uint64_t literals) {
+        pass.clause_literals += literals;
+        uncharged += literals;
+        visits_left -= static_cast<Int>(uncharged / row_length);
+        uncharged %= row_length;
+    };
+    const auto& pool = s.readableConflictPool(deferred_conflicts);
     std::vector<BoundReasonId> supports;
+    // Again: a next read may give something though no bound of its has changed.
+    enum class Outcome { Done, Again, Failed };
+    const auto close = [&](std::size_t index, std::optional<LearnedBoundConflict> conflict) {
+        pass.closing_clause = index;
+        pass.failed = true;
+        pass.conflict = std::move(conflict);
+        return Outcome::Failed;
+    };
+    const auto read_clause = [&](std::size_t index) {
+        const auto& clause = pool[index];
+        std::uint64_t literals = 0;
+        const auto inference = evaluateBoundConflict(
+            clause.literals, *clause.bound_scope, dp.lowerBounds(), dp.upperBounds(),
+            s.problem_.col_type, conflict_cutoff, &literals);
+        charge(literals);
+        if (!inference) {
+            return Outcome::Done;
+        }
+        supports.clear();
+        for (const auto& part : {inference->antecedents_before, inference->antecedents_after}) {
+            for (const auto& premise : part) {
+                supports.push_back(
+                    trail.explaining(premise.variable, premise.is_upper, premise.bound));
+            }
+        }
+        if (std::ranges::contains(supports, kNoBoundReason)) {
+            return Outcome::Again;  // It holds only within a tolerance.
+        }
+        if (!inference->tightening) {
+            return close(index, analyzeBoundConflict(trail, BoundReasonSupports(supports),
+                                                     inference->scope));
+        }
+        dp.setExplainedBound(*inference->tightening, BoundReasonSource::LearnedClause, supports,
+                             inference->scope);
+        if (trail.contradiction()) {
+            return close(index, analyzeBoundConflict(trail));
+        }
+        if (used != nullptr) {
+            used->push_back({index, *inference->tightening});
+        }
+        // A bound that moves by less than the tolerance stays as it was.
+        const auto& [col, is_upper, value] = *inference->tightening;
+        const bool holds = is_upper ? dp.getUpper(col) <= value : dp.getLower(col) >= value;
+        return holds ? Outcome::Done : Outcome::Again;
+    };
+    // Each of these two reads the clauses once, and returns false if that ended
+    // the propagation.
+    const auto scan_pool = [&] {
+        for (std::size_t index = 0; index < pool.size(); ++index) {
+            if (visits_left <= 0) {
+                return false;
+            }
+            if (pool[index].bound_scope && read_clause(index) == Outcome::Failed) {
+                return false;
+            }
+        }
+        return true;
+    };
+    // A read moves watches, so a parallel node, which shares the pool, scans it.
+    auto* const watches = deferred_conflicts == nullptr && pool.size() >= s.min_watched_pool_
+                              ? s.clause_watches_.get()
+                              : nullptr;
+    std::size_t noted = 0;
+    const auto note_changes = [&] {
+        std::uint64_t reads = 0;
+        for (; noted < dp.numChanges(); ++noted) {
+            const Index col = dp.changedColumn(noted);
+            watches->noteChange(col, dp.lowerBounds(), dp.upperBounds(), reads);
+        }
+        charge(reads);
+    };
+    const auto read_watched = [&] {
+        watches->beginPass();
+        note_changes();
+        while (const auto slot = watches->take()) {
+            if (visits_left <= 0) {
+                return false;
+            }
+            const auto clause =
+                std::ranges::lower_bound(pool, watches->id(*slot), {}, &ConflictClause::id);
+            const auto outcome = read_clause(static_cast<std::size_t>(clause - pool.begin()));
+            if (outcome == Outcome::Failed) {
+                return false;
+            }
+            note_changes();
+            if (outcome == Outcome::Again) {
+                watches->keep(*slot);
+            }
+        }
+        return true;
+    };
+    if (watches != nullptr) {
+        watches->beginLoop(s.problem_.col_lower, s.problem_.col_upper);
+    }
     while (true) {
         // The bounds that were just set may already cross.
         if (trail.contradiction()) {
@@ -373,53 +475,11 @@ MipSolver::NodeRun::ClausePass MipSolver::NodeRun::propagateWithClauses(
         // A clause that tightened a bound at an ancestor left it to this node
         // without a reason, so a replay reads the clauses itself.
         const auto changes = dp.numChanges();
-        const auto& pool = s.readableConflictPool(deferred_conflicts);
-        for (std::size_t index = 0; index < pool.size(); ++index) {
-            const auto& clause = pool[index];
-            if (visits_left <= 0) {
-                pass.limited = true;
-                return pass;
-            }
-            if (!clause.bound_scope) {
-                continue;
-            }
-            std::uint64_t literals = 0;
-            const auto inference = evaluateBoundConflict(
-                clause.literals, *clause.bound_scope, dp.lowerBounds(), dp.upperBounds(),
-                s.problem_.col_type, conflict_cutoff, &literals);
-            pass.clause_literals += literals;
-            uncharged += literals;
-            visits_left -= static_cast<Int>(uncharged / row_length);
-            uncharged %= row_length;
-            if (!inference) {
-                continue;
-            }
-            supports.clear();
-            for (const auto& part : {inference->antecedents_before, inference->antecedents_after}) {
-                for (const auto& premise : part) {
-                    supports.push_back(
-                        trail.explaining(premise.variable, premise.is_upper, premise.bound));
-                }
-            }
-            if (std::ranges::contains(supports, kNoBoundReason)) {
-                continue;  // It holds only within a tolerance.
-            }
-            if (!inference->tightening) {
-                pass.closing_clause = index;
-                return fail(
-                    analyzeBoundConflict(trail, BoundReasonSupports(supports), inference->scope));
-            }
-            dp.setExplainedBound(*inference->tightening, BoundReasonSource::LearnedClause, supports,
-                                 inference->scope);
-            if (trail.contradiction()) {
-                pass.closing_clause = index;
-                return fail(analyzeBoundConflict(trail));
-            }
-            if (used != nullptr) {
-                used->push_back({index, *inference->tightening});
-            }
+        const bool read_all = watches != nullptr ? read_watched() : scan_pool();
+        if (pass.failed) {
+            return pass;
         }
-        if (visits_left <= 0) {
+        if (!read_all || visits_left <= 0) {
             pass.limited = true;
             return pass;
         }

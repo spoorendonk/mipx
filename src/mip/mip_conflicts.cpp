@@ -92,8 +92,14 @@ MipSolver::ConflictClause MipSolver::acquireConflictClause(const DeferredConflic
 }
 
 void MipSolver::recycleConflictClause(ConflictClause clause) {
-    if (conflict_watches_ && !clause.bound_scope && !clause.literals.empty()) {
-        conflict_watches_->remove(clause.watch_id);
+    if (!clause.literals.empty()) {
+        if (clause.bound_scope) {
+            if (clause_watches_) {
+                clause_watches_->remove(clause.watch_slot);
+            }
+        } else if (path_watches_) {
+            path_watches_->remove(clause.watch_slot);
+        }
     }
     clause.literals.clear();
     clause.age = 0;
@@ -482,11 +488,18 @@ void MipSolver::publishConflict(ConflictClause clause, ConflictSource source,
         recycleConflictClause(std::move(clause));
         return;
     }
-    if (conflict_watches_ && !clause.bound_scope && !clause.literals.empty()) {
+    // An empty one is dropped before the next node reads the pool.
+    if (!clause.literals.empty()) {
         // Moving the owning vector between pool entries preserves its buffer.
         static_assert(std::is_nothrow_move_constructible_v<ConflictClause>);
         static_assert(std::is_nothrow_move_assignable_v<ConflictClause>);
-        clause.watch_id = conflict_watches_->add(clause.literals, clause.tolerance());
+        if (clause.bound_scope) {
+            if (clause_watches_) {
+                clause.watch_slot = clause_watches_->add(clause.id, clause.literals);
+            }
+        } else if (path_watches_) {
+            clause.watch_slot = path_watches_->add(clause.id, clause.literals, clause.tolerance());
+        }
     }
     conflict_pool_.push_back(std::move(clause));
     while (static_cast<Int>(conflict_pool_.size()) > conflict_max_pool_size_) {
@@ -513,7 +526,7 @@ bool MipSolver::isConflictTriggered(const NodeScratch& node_scratch, DeferredCon
     }
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     // A watch query moves watches, so a parallel node, sharing the pool, scans.
-    assert(deferred == nullptr || !conflict_watches_);
+    assert(deferred == nullptr || !path_watches_);
 
     const auto entails = [&](const ConflictLiteral& lit, Real tolerance) {
         if (lit.variable < 0 || lit.variable >= static_cast<Index>(node_scratch.var_epoch.size()) ||
@@ -526,19 +539,14 @@ bool MipSolver::isConflictTriggered(const NodeScratch& node_scratch, DeferredCon
     };
 
     auto match = pool.end();
-    if (conflict_watches_) {
-        const auto query = conflict_watches_->findTriggered(node_scratch.vars, entails);
+    if (path_watches_) {
+        const auto query = path_watches_->findTriggered(node_scratch.vars, entails);
         stats.watch_candidates += query.candidates;
         stats.watch_body_scans += query.body_scans;
         stats.watch_literal_checks += query.literal_checks;
         if (query.triggered) {
-            // Scoped clauses carry no watch id and can come from any path
-            // fallback, so the pool is not ordered by it.
-            match = std::ranges::find_if(pool, [&](const ConflictClause& clause) {
-                return !clause.bound_scope && clause.watch_id == *query.triggered;
-            });
-            assert(match != pool.end() && !match->bound_scope &&
-                   match->watch_id == *query.triggered);
+            match = std::ranges::lower_bound(pool, *query.triggered, {}, &ConflictClause::id);
+            assert(match != pool.end() && match->id == *query.triggered);
         }
     } else {
         const auto triggers = [&](const ConflictClause& clause, const auto& check_literal) {

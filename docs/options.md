@@ -450,8 +450,10 @@ Tree search (MIP):
 
 Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)
-  --[no-]conflict-watches                 Index conflicts by watched bounds. Serial tree (default
-                                          off)
+  --[no-]conflict-watches                 Find the learned conflicts that act at a node by its
+                                          changed bounds, once there are enough to be worth it. The
+                                          same search, unless a work limit counts the conflicts
+                                          read. One thread only (default off)
   --[no-]conflict-back-off                Learn conflicts at fewer nodes while they give little.
                                           Serial tree (default off)
   --[no-]bound-conflict-learning          Learn 1-UIP conflicts of bound changes. More than one
@@ -467,8 +469,8 @@ Conflicts and restarts in the tree (MIP):
                                           works (default on)
   --conflict-max-age N                    Drop a learned conflict after more than N nodes without
                                           use; none for no limit (default 64)
-  --conflict-pool-size N                  Hold at most N learned conflicts. Every node reads them
-                                          all (default 512)
+  --conflict-pool-size N                  Hold at most N learned conflicts. A large pool costs time
+                                          at every node, less with --conflict-watches (default 512)
   --[no-]conflict-ray-shortening          Shorten conflicts with the LP's infeasibility proof
                                           (default off)
   --[no-]conflict-lp-proofs               Learn from LP proofs of infeasibility and cutoff. Serial

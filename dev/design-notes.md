@@ -56,8 +56,10 @@ Opt-in, and without effect on several threads unless the entry says otherwise:
 - node order: `--plunge-depth` finds points and saves time, as a child's LP starts
   from its parent's; `--best-bound-interval` tightens the global bound;
   `--serial-node-policy` does either, by the policy;
-- conflicts, even with `--parallel-conflicts`: `--conflict-watches` saves time, as
-  does `--conflict-back-off`, whose interval follows the whole search's counts,
+- conflicts, even with `--parallel-conflicts`: `--conflict-watches` saves time (a
+  read moves watches, so on several workers what a node reads, and where the work
+  limit stops it, would depend on timing), as does `--conflict-back-off`, whose
+  interval follows the whole search's counts,
   `--reconvergence-cuts` tightens bounds, and the conflicts that
   `--systematic-probing`, `--root-rapid-learning` and `--root-lp-lookahead` find at
   the root save time (their bounds are kept). `--conflict-lp-proofs`,

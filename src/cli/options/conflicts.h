@@ -18,7 +18,10 @@ struct ConflictOptions : OptionGroup {
                                    &MipSolver::setConflictsEnabled};
     Option<bool> conflict_watches{
         *this,
-        {"--[no-]conflict-watches", "Index conflicts by watched bounds. Serial tree"},
+        {"--[no-]conflict-watches",
+         "Find the learned conflicts that act at a node by its changed bounds, once there are "
+         "enough to be worth it. The same search, unless a work limit counts the conflicts "
+         "read. One thread only"},
         false,
         &MipSolver::setConflictWatchesEnabled};
     Option<bool> conflict_back_off{
@@ -65,7 +68,9 @@ struct ConflictOptions : OptionGroup {
         &MipSolver::setConflictMaxAge};
     Option<Int> conflict_pool_size{
         *this,
-        {"--conflict-pool-size", "Hold at most N learned conflicts. Every node reads them all"},
+        {"--conflict-pool-size",
+         "Hold at most N learned conflicts. A large pool costs time at every node, less with "
+         "--conflict-watches"},
         integer("N", "a positive integer", 1),
         &MipSolver::getConflictPoolSize,
         &MipSolver::setConflictPoolSize};

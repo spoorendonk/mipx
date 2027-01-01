@@ -4238,18 +4238,28 @@ TEST_CASE("Conflict watches agree with a scan across sibling paths and eviction"
     const std::vector<BranchDecision> replacement = {{1, 2, false}};
     const std::vector<BranchDecision> spread = {{0, 3, false}, {1, 2, false}, {2, 7, true}};
     const std::vector<BranchDecision> shared = {{0, 3, false}, {1, 2, false}, {1, 4, true}};
-    ConflictWatchIndex watches;
-    const auto interval_id = watches.add(interval, 1e-9);
-    const auto exact_id = watches.add(exact, 0.0);
-    const auto singleton_id = watches.add(singleton, 1e-9);
-
+    PathWatchIndex watches;
     struct Entry {
-        ConflictWatchIndex::Id id;
+        PathWatchIndex::Id id;
+        PathWatchIndex::Slot slot;
         std::span<const BranchDecision> literals;
         Real tolerance;
     };
-    std::vector<Entry> active = {
-        {interval_id, interval, 1e-9}, {exact_id, exact, 0.0}, {singleton_id, singleton, 1e-9}};
+    std::vector<Entry> active;
+    PathWatchIndex::Id last_id = 0;
+    const auto add = [&](std::span<const BranchDecision> literals, Real tolerance) {
+        ++last_id;
+        active.push_back({last_id, watches.add(last_id, literals, tolerance), literals, tolerance});
+        return last_id;
+    };
+    const auto remove = [&](PathWatchIndex::Id id) {
+        const auto entry = std::ranges::find(active, id, &Entry::id);
+        watches.remove(entry->slot);
+        active.erase(entry);
+    };
+    const auto interval_id = add(interval, 1e-9);
+    const auto exact_id = add(exact, 0.0);
+    const auto singleton_id = add(singleton, 1e-9);
     struct PathBound {
         Index col;
         Real lower;
@@ -4287,25 +4297,187 @@ TEST_CASE("Conflict watches agree with a scan across sibling paths and eviction"
     CHECK(check({{2, 0, 7.0 + 5e-10}}).triggered == singleton_id);
     CHECK(check({{2, 0, 7}}).triggered == exact_id);
 
-    watches.remove(interval_id);
-    active.erase(active.begin());
+    remove(interval_id);
     CHECK(check({{0, 3, 5}, {1, 2, 4}}).candidates == 0);
-    const auto replacement_id = watches.add(replacement, 1e-9);
-    active.push_back({replacement_id, replacement, 1e-9});
+    const auto replacement_id = add(replacement, 1e-9);
     CHECK(check({{0, 3, 5}, {1, 2, 4}}).triggered == replacement_id);
     CHECK(check({{1, 2, 4}, {2, 0, 7}}).triggered == exact_id);
 
-    const auto spread_id = watches.add(spread, 1e-9);
-    const auto shared_id = watches.add(shared, 1e-9);
-    active.push_back({spread_id, spread, 1e-9});
-    active.push_back({shared_id, shared, 1e-9});
-    watches.remove(replacement_id);
-    std::erase_if(active, [&](const Entry& entry) { return entry.id == replacement_id; });
+    add(spread, 1e-9);
+    const auto shared_id = add(shared, 1e-9);
+    remove(replacement_id);
     // Move the first watch to a new column in spread and to the column of
     // the other watch in shared. Neither clause should still visit column 0.
     CHECK(check({{0, 3, 5}, {1, 2, 5}}).body_scans == 2);
     CHECK(check({{0, 3, 5}}).candidates == 0);
     CHECK(check({{0, 3, 5}, {1, 2, 4}}).triggered == shared_id);
+}
+
+TEST_CASE("Watched clauses act as in a scan of all of them", "[mip][conflicts]") {
+    // Random clauses over a few whole columns, read in domains that start at the
+    // base bounds and get tighter by random changes and by the clauses. Clauses
+    // come and go between the domains.
+    constexpr Index kColumns = 12;
+    constexpr Real kTop = 3.0;
+    std::mt19937 random(1194);
+    const auto draw = [&](Int count) { return static_cast<Int>(random() % count); };
+    std::vector<Real> base_lower(kColumns, 0.0);
+    std::vector<Real> base_upper(kColumns, kTop);
+    base_lower[0] = 1.0;  // so that the base entails some literals
+    base_upper[1] = 1.0;
+    std::vector<VarType> types(kColumns, VarType::Integer);
+    types[2] = VarType::Continuous;  // a clause never sets its bounds
+
+    struct Clause {
+        ClauseWatchIndex::Id id;
+        ClauseWatchIndex::Slot slot;
+        std::vector<BranchDecision> literals;
+    };
+    // What a read gave: the clause and, unless it closed the domain, the bound.
+    using Act = std::tuple<ClauseWatchIndex::Id, Index, bool, Real>;
+    struct Domain {
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        std::vector<Index> changes;
+        void set(const BoundEndpoint& bound) {
+            (bound.is_upper ? upper : lower)[bound.col] = bound.value;
+            changes.push_back(bound.col);
+        }
+    };
+    std::vector<Clause> pool;
+    ClauseWatchIndex watches;
+    const auto evaluate = [&](const Clause& clause, const Domain& domain) {
+        return evaluateBoundConflict(clause.literals, {}, domain.lower, domain.upper, types);
+    };
+    // One read of a clause that may act. Returns false if it closed the domain.
+    const auto read = [&](const Clause& clause, Domain& domain, std::vector<Act>& acts) {
+        const auto inference = evaluate(clause, domain);
+        if (!inference) {
+            return true;
+        }
+        if (!inference->tightening) {
+            acts.emplace_back(clause.id, -1, false, 0.0);
+            return false;
+        }
+        const auto& [col, is_upper, value] = *inference->tightening;
+        acts.emplace_back(clause.id, col, is_upper, value);
+        domain.set(*inference->tightening);
+        return domain.lower[col] <= domain.upper[col];
+    };
+
+    ClauseWatchIndex::Id last_id = 0;
+    std::size_t acted = 0;
+    std::size_t closed = 0;
+    std::size_t taken = 0;
+    std::size_t scanned = 0;
+    for (Int round = 0; round < 3000; ++round) {
+        for (Int change = draw(4); change > 0; --change) {
+            if (pool.size() > 60 || (!pool.empty() && draw(3) == 0)) {
+                const auto victim = pool.begin() + draw(static_cast<Int>(pool.size()));
+                watches.remove(victim->slot);
+                pool.erase(victim);
+                continue;
+            }
+            std::vector<BranchDecision> literals;
+            for (Int i = draw(5); i >= 0; --i) {
+                const bool is_upper = draw(2) == 0;
+                literals.push_back({.variable = draw(kColumns),
+                                    .bound = draw(3) + (is_upper ? 0.0 : 1.0) + 0.5 * draw(2),
+                                    .is_upper = is_upper});
+            }
+            ++last_id;
+            auto& clause = pool.emplace_back(Clause{last_id, 0, std::move(literals)});
+            clause.slot = watches.add(last_id, clause.literals);
+        }
+
+        Domain scan{base_lower, base_upper, {}};
+        Domain watched = scan;
+        std::vector<Act> scan_acts;
+        std::vector<Act> watched_acts;
+        watches.beginLoop(base_lower, base_upper);
+        std::size_t noted = 0;
+        std::uint64_t reads = 0;
+        const auto note = [&] {
+            for (; noted < watched.changes.size(); ++noted) {
+                const Index col = watched.changes[noted];
+                watches.noteChange(col, watched.lower, watched.upper, reads);
+            }
+        };
+        bool open = true;
+        for (Int pass = 0; open && pass < 6; ++pass) {
+            // Stands for the rows: both domains get the same changes.
+            for (Int i = draw(5); i > 0; --i) {
+                const Index col = draw(kColumns);
+                const bool is_upper = draw(2) == 0;
+                const Real value = is_upper ? scan.upper[col] - 1.0 : scan.lower[col] + 1.0;
+                if (scan.lower[col] < scan.upper[col]) {
+                    scan.set({col, is_upper, value});
+                    watched.set({col, is_upper, value});
+                }
+            }
+            bool scan_open = true;
+            for (std::size_t i = 0; scan_open && i < pool.size(); ++i) {
+                ++scanned;
+                scan_open = read(pool[i], scan, scan_acts);
+            }
+            watches.beginPass();
+            note();
+            while (open) {
+                const auto slot = watches.take();
+                if (!slot) {
+                    break;
+                }
+                ++taken;
+                const auto clause =
+                    std::ranges::lower_bound(pool, watches.id(*slot), {}, &Clause::id);
+                REQUIRE(clause != pool.end());
+                REQUIRE(clause->slot == *slot);
+                open = read(*clause, watched, watched_acts);
+                note();
+            }
+            REQUIRE(open == scan_open);
+            REQUIRE(watched_acts == scan_acts);
+            REQUIRE(watched.lower == scan.lower);
+            REQUIRE(watched.upper == scan.upper);
+        }
+        acted += scan_acts.size();
+        closed += !open;
+    }
+    CHECK(acted > 1000);
+    CHECK(closed > 100);
+    CHECK(taken < scanned / 2);
+}
+
+TEST_CASE("A watched clause that is kept is taken in the next pass", "[mip][conflicts]") {
+    const std::vector<BranchDecision> pair = {{0, 1, false}, {1, 1, false}};
+    const std::vector<BranchDecision> unit = {{2, 1, false}};
+    const std::vector<Real> base_lower(3, 0.0);
+    const std::vector<Real> base_upper(3, 1.0);
+    ClauseWatchIndex watches;
+    const auto pair_slot = watches.add(1, pair);
+    const auto unit_slot = watches.add(2, unit);
+    watches.beginLoop(base_lower, base_upper);
+    std::uint64_t reads = 0;
+
+    watches.beginPass();
+    const std::vector<Real> lower = {1.0, 0.0, 0.0};
+    watches.noteChange(0, lower, base_upper, reads);
+    CHECK(watches.take() == pair_slot);
+    watches.keep(pair_slot);
+    // The base leaves this one a single open literal, so every pass takes it.
+    CHECK(watches.take() == unit_slot);
+    CHECK_FALSE(watches.take());
+
+    watches.beginPass();
+    CHECK(watches.take() == pair_slot);
+    CHECK(watches.take() == unit_slot);
+    CHECK_FALSE(watches.take());
+
+    // The next loop knows nothing of this one.
+    watches.beginLoop(base_lower, base_upper);
+    watches.beginPass();
+    CHECK(watches.take() == unit_slot);
+    CHECK_FALSE(watches.take());
 }
 
 TEST_CASE("MipSolver: watched no-goods preserve age purging", "[mip][conflicts]") {

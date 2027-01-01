@@ -444,13 +444,17 @@ void MipSolver::SolveRun::reset() {
     s.submip_rins_stats_ = {};
     s.submip_rins_effort_ = {};
     s.submip_rows_stats_ = {};
-    s.conflict_watches_.reset();
+    s.path_watches_.reset();
+    s.clause_watches_.reset();
     for (auto& clause : s.conflict_pool_) {
         s.recycleConflictClause(std::move(clause));
     }
     s.conflict_pool_.clear();
     if (s.conflict_watches_enabled_ && s.conflicts_enabled_ && s.num_threads_ <= 1) {
-        s.conflict_watches_ = std::make_unique<ConflictWatchIndex>();
+        s.path_watches_ = std::make_unique<PathWatchIndex>();
+        if (s.node_propagation_loop_enabled_ || s.conflict_replay_enabled_) {
+            s.clause_watches_ = std::make_unique<ClauseWatchIndex>();
+        }
     }
     s.conflict_scores_.assign(s.problem_.num_cols, 0.0);
     s.conflict_restart_activity_ = 0.0;
@@ -3036,7 +3040,7 @@ MipResult MipSolver::SolveRun::finish() {
                 s.conflict_stats_.rc_bounds_deferred, s.conflict_stats_.rc_bounds_explained,
                 s.conflict_stats_.rc_bounds_unexplained);
         }
-        if (s.conflict_watches_) {
+        if (s.path_watches_) {
             s.log_.log("Conflict watches: candidates=%llu body_scans=%llu literal_checks=%llu\n",
                        static_cast<unsigned long long>(s.conflict_stats_.watch_candidates),
                        static_cast<unsigned long long>(s.conflict_stats_.watch_body_scans),
