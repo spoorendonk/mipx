@@ -53,6 +53,7 @@ struct MipSolverLoadedJumpAccess;
 struct MipSolverCutoffProbingAccess;
 struct MipSolverConflictAccess;
 struct MipSolverRootPdlpAccess;
+struct MipSolverRootBarrierAccess;
 }  // namespace test
 
 // The statistics are in mipx/mip_stats.h: include it to read them.
@@ -399,7 +400,8 @@ public:
     /// that an LP's defaults solve. A root that ends below the cap keeps its
     /// path. 0 is no cap. Until this is called the cap is 1e10, and none after
     /// setLpOptions, whose options then hold for the whole root. On the root
-    /// LP only under RootLpPolicy::DualDefault.
+    /// LP only where the dual simplex solves it: under RootLpPolicy::DualDefault,
+    /// or after a barrier or PDLP root that failed.
     ///
     /// The LPs that the root sub-MIP heuristic RENS dives on have the same
     /// cap, each from the basis it started from. The sub-MIPs of the root
@@ -1388,6 +1390,7 @@ private:
     friend struct test::MipSolverCutoffProbingAccess;
     friend struct test::MipSolverConflictAccess;
     friend struct test::MipSolverRootPdlpAccess;
+    friend struct test::MipSolverRootBarrierAccess;
 
     void refreshTreePresolveProfile();
     [[nodiscard]] MipTreePresolveStats treePresolveStatsSnapshot() const;
@@ -2297,6 +2300,9 @@ private:
     BarrierAlgorithm barrier_algorithm_ = BarrierAlgorithm::Auto;
     BarrierOrdering barrier_ordering_ = BarrierOrdering::Auto;
     BarrierDualize barrier_dualize_ = BarrierDualize::Off;
+    // ne_max_bytes and augmented_max_bytes of the barrier that solves the root
+    // LP; a test makes that barrier fail with it (#1184).
+    std::size_t root_barrier_max_bytes_ = 0;
     // PdlpOptions' defaults; test_cli_options.cpp compares them.
     Int pdlp_gpu_min_rows_ = 512;
     Int pdlp_gpu_min_nnz_ = 10000;

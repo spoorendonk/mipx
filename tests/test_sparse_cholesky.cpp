@@ -433,9 +433,24 @@ TEST_CASE("SparseCholesky factors a supernode wider than one panel", "[sparse_ch
     CHECK(solveResidual(m, chol, 12) < 1e-9);
 }
 
-TEST_CASE("SparseCholesky solves with lower-triangle inter-supernode updates",
+TEST_CASE("SparseCholesky splits the updates of a wide supernode", "[sparse_cholesky]") {
+    // 300 dense columns: at one multiply-add a call, each trailing update goes
+    // in blocks of a panel's 64 columns, the last one narrower (#1184).
+    const KernelChoice kernels(GENERATE(true, false));
+    const auto m = randomSpd(300, 1.0, 31);
+    const Pattern p = lowerOf(m);
+    SparseCholesky chol;
+    chol.setMaxCallWork(1.0);
+    REQUIRE(chol.analyze(300, p.col_starts, p.rows, randomPerm(300, 5)));
+    REQUIRE(chol.stats().num_supernodes == 1);
+    REQUIRE(chol.factorize(p.vals, SparseCholesky::PivotRule{}));
+    CHECK(solveResidual(m, chol, 12) < 1e-9);
+}
+
+TEST_CASE("SparseCholesky solves with lower-triangle or split inter-supernode updates",
           "[sparse_cholesky]") {
     const KernelChoice kernels(GENERATE(true, false));
+    const bool split = GENERATE(false, true);
     constexpr Index block = 32;
     constexpr Index n = 3 * block;
     std::vector<std::vector<Real>> m(n, std::vector<Real>(n, 0.0));
@@ -453,7 +468,10 @@ TEST_CASE("SparseCholesky solves with lower-triangle inter-supernode updates",
     std::vector<Index> perm(n);
     std::iota(perm.begin(), perm.end(), 0);
     SparseCholesky chol;
-    chol.setLowerTriangleUpdates(true);
+    chol.setLowerTriangleUpdates(!split);
+    if (split) {
+        chol.setMaxCallWork(1.0);  // one column at a time
+    }
     REQUIRE(chol.analyze(n, p.col_starts, p.rows, perm));
     REQUIRE(chol.snodeStart() == std::vector<Index>{0, block, 2 * block, n});
     REQUIRE(chol.factorize(p.vals, SparseCholesky::PivotRule{}));

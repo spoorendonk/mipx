@@ -52,15 +52,27 @@ struct SymbolicFact {
     std::vector<Index> perm;   // perm[new] = old
     std::vector<Index> iperm;  // iperm[old] = new
 
-    // L in CSC, below-diagonal only.
+    // L in CSC, below-diagonal only. The arrays as long as L are left
+    // uninitialized, so that their memory is first touched where they are
+    // filled, inside the deadline checks (as the dense NE's, #347).
     std::vector<Index> l_col_ptr;
-    std::vector<Index> l_row_idx;
+    std::unique_ptr<Index[]> l_row_idx;
     Index l_nnz = 0;
     double factor_work = 0.0;  // Squared column counts of L, summed.
 
-    // Left-looking helper: for row i, columns k < i with L[i,k] != 0.
-    std::vector<std::vector<Index>> l_row_to_cols;
+    // Left-looking helper: row i's columns k < i with L[i,k] != 0 are
+    // l_row_cols[l_row_ptr[i]] up to l_row_ptr[i + 1].
+    std::vector<Index> l_row_ptr;
+    std::unique_ptr<Index[]> l_row_cols;
 };
+
+// Memory of one entry of L: its value and its index in both patterns.
+constexpr std::size_t kLdlEntryBytes = sizeof(Real) + 2 * sizeof(Index);
+
+// Entries of L between two looks at the deadline: a few milliseconds.
+constexpr long long kLdlPollEntries = 1LL << 20;
+
+enum class SymbolicStatus { Ready, Interrupted, OverWork, OverMemory };
 
 // Permute a CSC lower-triangle pattern using iperm.
 static void permutePattern(Index n, const std::vector<Index>& orig_cptr,
@@ -94,22 +106,26 @@ static void permutePattern(Index n, const std::vector<Index>& orig_cptr,
     }
 }
 
-// Run ordering + symbolic Cholesky on a CSC lower-triangle pattern. False once
-// the factor's work passes max_work (0: none) or the ordering the deadline.
-static bool symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
-                            const std::vector<Index>& row_indices, SymbolicFact& sym,
-                            BarrierOrdering ordering = BarrierOrdering::Auto, bool verbose = false,
-                            double max_work = 0.0, const Deadline& deadline = {}) {
+// Run ordering + symbolic Cholesky on a CSC lower-triangle pattern. OverWork
+// once the factor's work passes max_work and OverMemory once the factor takes
+// more than max_bytes (0: no limit) or has more entries than an Index counts,
+// both before L's pattern is allocated.
+static SymbolicStatus symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
+                                      const std::vector<Index>& row_indices, SymbolicFact& sym,
+                                      BarrierOrdering ordering = BarrierOrdering::Auto,
+                                      bool verbose = false, double max_work = 0.0,
+                                      std::size_t max_bytes = 0, const Deadline& deadline = {}) {
     sym.n = n;
     sym.factor_work = 0.0;
     if (n == 0) {
         sym.perm.clear();
         sym.iperm.clear();
         sym.l_col_ptr.assign(1, 0);
-        sym.l_row_idx.clear();
+        sym.l_row_idx.reset();
         sym.l_nnz = 0;
-        sym.l_row_to_cols.clear();
-        return true;
+        sym.l_row_ptr.assign(1, 0);
+        sym.l_row_cols.reset();
+        return SymbolicStatus::Ready;
     }
 
     // Select ordering.
@@ -123,7 +139,7 @@ static bool symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
             ? detail::ndOrder(n, col_starts, row_indices, sym.perm, sym.iperm, deadline)
             : amdOrder(n, col_starts, row_indices, sym.perm, sym.iperm, {}, nullptr, deadline);
     if (!ordered) {
-        return false;
+        return SymbolicStatus::Interrupted;
     }
 
     // Permute pattern.
@@ -165,23 +181,42 @@ static bool symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
     // row subtree; Liu 1986, cs_ereach). Walking up from a column's own
     // entries instead misses the fill a column inherits from its children,
     // and the numeric LDL' then drops it (#270).
-    sym.l_row_to_cols.assign(static_cast<size_t>(n), {});
-    std::vector<Index> col_count(static_cast<size_t>(n), 0);
+    // Walked twice: once to count, so that a factor over a limit is refused
+    // before any of it is allocated, and once to fill.
     std::vector<Index> flag(static_cast<size_t>(n), -1);
-    for (Index k = 0; k < n; ++k) {
+    const auto walkRow = [&](Index k, auto&& visit) {
         flag[k] = k;
         for (Index j : row_adj[k]) {
             for (Index c = j; c != -1 && flag[c] != k; c = parent[c]) {
                 flag[c] = k;
-                sym.l_row_to_cols[k].push_back(c);
-                sym.factor_work += 2.0 * col_count[c] + 1.0;
-                ++col_count[c];
+                visit(c);
             }
         }
-        // Here and not after the loop: L may not fit in memory either.
+    };
+    DeadlinePoll poll(deadline, kLdlPollEntries);
+    const std::size_t max_entries =
+        std::min(max_bytes != 0 ? max_bytes / kLdlEntryBytes : std::numeric_limits<size_t>::max(),
+                 static_cast<std::size_t>(std::numeric_limits<Index>::max()));
+    std::size_t entries = 0;
+    std::vector<Index> col_count(static_cast<size_t>(n), 0);
+    sym.l_row_ptr.assign(static_cast<size_t>(n + 1), 0);
+    for (Index k = 0; k < n; ++k) {
+        const std::size_t before = entries;
+        walkRow(k, [&](Index c) {
+            sym.factor_work += 2.0 * col_count[c] + 1.0;
+            ++col_count[c];
+            ++entries;
+        });
         if (max_work > 0.0 && sym.factor_work > max_work) {
-            return false;
+            return SymbolicStatus::OverWork;
         }
+        if (entries > max_entries) {
+            return SymbolicStatus::OverMemory;
+        }
+        if (poll.passed(static_cast<long long>(entries - before) + 1)) {
+            return SymbolicStatus::Interrupted;
+        }
+        sym.l_row_ptr[k + 1] = static_cast<Index>(entries);
     }
 
     // Columns in CSC; rows k come in increasing order, so each is sorted.
@@ -190,11 +225,18 @@ static bool symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
         sym.l_col_ptr[c + 1] = sym.l_col_ptr[c] + col_count[c];
     }
     sym.l_nnz = sym.l_col_ptr[n];
-    sym.l_row_idx.assign(static_cast<size_t>(sym.l_nnz), 0);
+    sym.l_row_idx = std::make_unique_for_overwrite<Index[]>(entries);
+    sym.l_row_cols = std::make_unique_for_overwrite<Index[]>(entries);
     std::vector<Index> next(sym.l_col_ptr.begin(), sym.l_col_ptr.end() - 1);
+    std::ranges::fill(flag, -1);
     for (Index k = 0; k < n; ++k) {
-        for (Index c : sym.l_row_to_cols[k]) {
+        Index q = sym.l_row_ptr[k];
+        walkRow(k, [&](Index c) {
+            sym.l_row_cols[q++] = c;
             sym.l_row_idx[next[c]++] = k;
+        });
+        if (poll.passed(static_cast<long long>(q - sym.l_row_ptr[k]) + 1)) {
+            return SymbolicStatus::Interrupted;
         }
     }
 
@@ -206,7 +248,7 @@ static bool symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
                      ordering_name, n, nnz_a, sym.l_nnz,
                      nnz_a > 0 ? static_cast<double>(sym.l_nnz) / nnz_a : 0.0);
     }
-    return true;
+    return SymbolicStatus::Ready;
 }
 
 // ============================================================================
@@ -331,8 +373,7 @@ std::size_t sparseNeMatrixBytes(std::size_t entries, Index rows) {
 // ============================================================================
 
 // LDL' forward solve: L * x = b  (L unit lower triangular).
-static void forwardSolveLDL(const SymbolicFact& sym, const std::vector<Real>& l_val,
-                            std::span<Real> b) {
+static void forwardSolveLDL(const SymbolicFact& sym, const Real* l_val, std::span<Real> b) {
     const Index n = sym.n;
     for (Index j = 0; j < n; ++j) {
         Real bj = b[j];
@@ -343,8 +384,7 @@ static void forwardSolveLDL(const SymbolicFact& sym, const std::vector<Real>& l_
 }
 
 // LDL' backward solve: L' * x = b  (L' unit upper triangular).
-static void backwardSolveLDL(const SymbolicFact& sym, const std::vector<Real>& l_val,
-                             std::span<Real> b) {
+static void backwardSolveLDL(const SymbolicFact& sym, const Real* l_val, std::span<Real> b) {
     const Index n = sym.n;
     for (Index j = n - 1; j >= 0; --j) {
         for (Index p = sym.l_col_ptr[j]; p < sym.l_col_ptr[j + 1]; ++p) {
@@ -363,9 +403,9 @@ static void diagScaleLDL(const std::vector<Real>& d, std::span<Real> b) {
 // Binary search for L[j,k] in a sorted column of the symbolic factorization.
 // Returns index into l_row_idx/l_val, or -1 if not found.
 static Index findInColumn(const SymbolicFact& sym, Index k, Index j) {
-    auto beg = sym.l_row_idx.begin() + sym.l_col_ptr[k];
-    auto end = sym.l_row_idx.begin() + sym.l_col_ptr[k + 1];
-    auto it = std::lower_bound(beg, end, j);
+    const Index* beg = sym.l_row_idx.get() + sym.l_col_ptr[k];
+    const Index* end = sym.l_row_idx.get() + sym.l_col_ptr[k + 1];
+    const Index* it = std::lower_bound(beg, end, j);
     if (it != end && *it == j) {
         return static_cast<Index>(sym.l_col_ptr[k] + (it - beg));
     }
@@ -424,15 +464,15 @@ std::optional<std::size_t> cgroupHeadroom() {
     return least;
 }
 
-// The cap on a normal-equations factor: BarrierOptions::ne_max_bytes, else
-// the memory available now: Linux MemAvailable (which counts reclaimable
+// The cap on a factor: `max_bytes`, a BarrierOptions cap, where set, else the
+// memory available now: Linux MemAvailable (which counts reclaimable
 // page cache), or free physical pages, bounded by the cgroup's headroom. A
 // factor above it ends with a solver error rather than a failed allocation
 // or, under overcommit, the OOM killer (#280). 0 when the platform does not
 // say.
-std::size_t factorMemoryCap(const BarrierOptions& opts) {
-    if (opts.ne_max_bytes != 0) {
-        return opts.ne_max_bytes;
+std::size_t factorMemoryCap(std::size_t max_bytes) {
+    if (max_bytes != 0) {
+        return max_bytes;
     }
     std::size_t cap = 0;
     if (std::FILE* f = std::fopen("/proc/meminfo", "r")) {
@@ -755,7 +795,7 @@ private:
     bool setupFactor(const BarrierOptions& opts) override {
         const std::size_t bytes =
             static_cast<std::size_t>(m_) * static_cast<std::size_t>(m_) * sizeof(Real);
-        const std::size_t cap = factorMemoryCap(opts);
+        const std::size_t cap = factorMemoryCap(opts.ne_max_bytes);
         if (cap != 0 && bytes > cap) {
             error_ = "dense normal equations need " + megabytes(bytes) + ", above the cap of " +
                      megabytes(cap) + "; the sparse normal-equations backend fits large LPs";
@@ -1074,7 +1114,7 @@ private:
         // The factor shares the cap with M's pattern and its values (an Index
         // and a Real per entry, held for the solve); 1 byte left when they
         // alone fill it, so analyze refuses rather than reading 0 as no cap.
-        std::size_t cap = factorMemoryCap(opts);
+        std::size_t cap = factorMemoryCap(opts.ne_max_bytes);
         if (cap != 0) {
             const std::size_t ne_bytes = sparseNeMatrixBytes(ne_idx_.size(), m);
             cap = cap > ne_bytes ? cap - ne_bytes : 1;
@@ -1424,13 +1464,30 @@ public:
         // Symbolic analysis with selected ordering.
         max_work_ = opts.max_factor_work;
         work_ = 0.0;
-        if (!symbolicAnalyze(dim_, aug_cptr, aug_ridx, sym_, opts.ordering, opts.verbose, max_work_,
-                             deadline_)) {
-            error_ = deadline_.passed() ? "stopped in the augmented system's analysis" : kOverWork;
-            return false;
+        const std::size_t cap = factorMemoryCap(opts.augmented_max_bytes);
+        switch (symbolicAnalyze(dim_, aug_cptr, aug_ridx, sym_, opts.ordering, opts.verbose,
+                                max_work_, cap, deadline_)) {
+            case SymbolicStatus::Ready:
+                break;
+            case SymbolicStatus::Interrupted:
+                error_ = "stopped in the augmented system's analysis";
+                return false;
+            case SymbolicStatus::OverWork:
+                error_ = kOverWork;
+                return false;
+            case SymbolicStatus::OverMemory:
+                // The count stops at the lower of its two limits, so the size is
+                // not known.
+                error_ = "augmented system's factor is above the cap of " +
+                         (cap != 0 && cap / kLdlEntryBytes <= static_cast<std::size_t>(
+                                                                  std::numeric_limits<Index>::max())
+                              ? megabytes(cap)
+                              : std::string("2^31 - 1 entries"));
+                return false;
         }
 
-        l_val_.resize(static_cast<size_t>(sym_.l_nnz), 0.0);
+        // Written in full by every factorization before it is read.
+        l_val_ = std::make_unique_for_overwrite<Real[]>(static_cast<size_t>(sym_.l_nnz));
         d_.resize(static_cast<size_t>(dim_), 0.0);
 
         return true;
@@ -1470,9 +1527,9 @@ public:
         }
 
         // Solve K * sol = rhs  via  L * D * L' * sol = rhs.
-        forwardSolveLDL(sym_, l_val_, rhs_perm);
+        forwardSolveLDL(sym_, l_val_.get(), rhs_perm);
         diagScaleLDL(d_, rhs_perm);
-        backwardSolveLDL(sym_, l_val_, rhs_perm);
+        backwardSolveLDL(sym_, l_val_.get(), rhs_perm);
 
         // Iterative refinement.
         for (Int ir = 0; ir < ir_steps_; ++ir) {
@@ -1517,9 +1574,9 @@ public:
             for (Index i = 0; i < dim_; ++i) {
                 corr[sym_.iperm[i]] = resid[i];
             }
-            forwardSolveLDL(sym_, l_val_, corr);
+            forwardSolveLDL(sym_, l_val_.get(), corr);
             diagScaleLDL(d_, corr);
-            backwardSolveLDL(sym_, l_val_, corr);
+            backwardSolveLDL(sym_, l_val_.get(), corr);
 
             for (Index i = 0; i < dim_; ++i) {
                 rhs_perm[i] += corr[i];
@@ -1553,11 +1610,13 @@ private:
 
     // Left-looking numeric LDL' (unit diagonal L, diagonal D can be negative).
     bool numericLDL() {
-        std::fill(l_val_.begin(), l_val_.end(), 0.0);
         std::fill(d_.begin(), d_.end(), 0.0);
 
         std::vector<Real> w(static_cast<size_t>(dim_), 0.0);
 
+        // Within a column too, by the entries passed over: one can take
+        // seconds (#1184).
+        DeadlinePoll poll(deadline_, kLdlPollEntries);
         for (Index j = 0; j < dim_; ++j) {
             // Once per column: fill-in can make this minutes long (#275).
             if (deadline_.passed()) {
@@ -1567,7 +1626,11 @@ private:
             scatterAugColumn(j, w);
 
             // Column modifications: for each k < j with L[j,k] != 0.
-            for (Index k : sym_.l_row_to_cols[j]) {
+            for (Index q = sym_.l_row_ptr[j]; q < sym_.l_row_ptr[j + 1]; ++q) {
+                const Index k = sym_.l_row_cols[q];
+                if (poll.passed(sym_.l_col_ptr[k + 1] - sym_.l_col_ptr[k])) {
+                    return false;
+                }
                 // Find L[j,k] via binary search (l_row_idx is sorted).
                 Index pk = findInColumn(sym_, k, j);
                 Real ljk = (pk >= 0) ? l_val_[pk] : 0.0;
@@ -1666,7 +1729,7 @@ private:
     double max_work_ = 0.0;  // BarrierOptions::max_factor_work.
     double work_ = 0.0;      // Of the factorizations so far.
     SymbolicFact sym_;
-    std::vector<Real> l_val_;
+    std::unique_ptr<Real[]> l_val_;  // sym_.l_nnz of them
     std::vector<Real> d_;
 
     std::vector<Real> z_copy_;

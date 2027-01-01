@@ -143,10 +143,12 @@ struct MipSolver::SolveRun {
     // What a second root solve (setRootLpWorkCap) proved before a limit stopped it.
     Real root_resolve_bound = -kInf;
     Real root_bound{};
-    // The deadline stopped a root LP (#336): the incumbent so far, and the
-    // bound that the dual simplex got to (#1022). Barrier and PDLP leave none,
-    // so there it is the column bounds'.
-    MipResult rootTimeLimitResult();
+    // No optimum of a root LP, as the deadline stopped it (TimeLimit, #336) or
+    // it failed (Error, #1184): the incumbent so far, and the bound that the
+    // dual simplex got to (#1022). Barrier and PDLP leave none, so there it is
+    // the column bounds'.
+    MipResult rootStoppedResult(Status status);
+    MipResult rootTimeLimitResult() { return rootStoppedResult(Status::TimeLimit); }
 
     // ---- learnFromRootLp() ----
     bool ran_root_lookahead{};

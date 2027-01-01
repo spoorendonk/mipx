@@ -437,6 +437,9 @@ void trsmRightLowerTrans(const Blas* blas, Index m, Index n, const Real* l, Inde
 constexpr Index kPanel = 64;
 constexpr std::size_t kMaxUpdateEntries = std::size_t{1} << 22;
 constexpr Index kMinLowerUpdateCols = 16;
+// What an entry of an update between supernodes costs beside its product, to
+// zero it and add it to its target, in multiply-adds: about a nanosecond.
+constexpr double kUpdateEntryWork = 32.0;
 
 }  // namespace
 
@@ -825,6 +828,8 @@ bool SparseCholesky::factorize(std::span<const Real> values, const PivotRule& ru
     const AccelerateThreading threading(kernels);
     const bool lower_updates = lower_triangle_updates_ && kernels != nullptr;
 
+    // Of the updates between supernodes since the last look at the deadline there.
+    double update_work = 0.0;
     for (Index s = 0; s < ns; ++s) {
         const Index first = snode_start_[s];
         const Index nc = snode_start_[s + 1] - first;
@@ -892,9 +897,24 @@ bool SparseCholesky::factorize(std::span<const Real> values, const PivotRule& ru
                 }
             }
             trsmRightLowerTrans(kernels, ld - k1, k1 - k0, at(k0, k0), ld, at(k1, k0), ld);
-            syrkMinusLN(kernels, nc - k1, k1 - k0, at(k1, k0), ld, at(k1, k1), ld);
-            gemmMinusNT(kernels, ld - nc, nc - k1, k1 - k0, at(nc, k0), ld, at(k1, k0), ld,
-                        at(nc, k1), ld);
+            // In one piece unless that is too long between two looks at the
+            // deadline: then by blocks of columns (#1184).
+            const double column_work = static_cast<double>(ld - k1) * (k1 - k0);
+            const Index step =
+                column_work * (nc - k1) <= max_call_work_
+                    ? nc
+                    : std::max(kPanel, static_cast<Index>(max_call_work_ / column_work));
+            for (Index c0 = k1; c0 < nc; c0 += step) {
+                if (c0 > k1 && timedOut()) {
+                    return false;
+                }
+                const Index c1 = c0 + std::min(step, nc - c0);
+                syrkMinusLN(kernels, c1 - c0, k1 - k0, at(c0, k0), ld, at(c0, c0), ld);
+                gemmMinusNT(kernels, nc - c1, c1 - c0, k1 - k0, at(c1, k0), ld, at(c0, k0), ld,
+                            at(c1, c0), ld);
+                gemmMinusNT(kernels, ld - nc, c1 - c0, k1 - k0, at(nc, k0), ld, at(c0, k0), ld,
+                            at(nc, c0), ld);
+            }
         }
 
         // Subtract L21·L21ᵀ from the supernodes the rows below belong to,
@@ -927,12 +947,21 @@ bool SparseCholesky::factorize(std::span<const Real> values, const PivotRule& ru
             }
             Real* tblk = values_.get() + snode_val_ptr_[tgt];
             // W = L21[c0:ld, :]·L21[c0:c1, :]ᵀ in column chunks [c0, c1) that
-            // keep W within the scratch, then scatter W's lower part.
+            // keep W within the scratch and its work within one call's, then
+            // scatter W's lower part.
+            const std::size_t max_entries = std::min(
+                kMaxUpdateEntries, static_cast<std::size_t>(std::max(1.0, max_call_work_ / nc)));
             const auto width = static_cast<Index>(
-                std::max<std::size_t>(1, kMaxUpdateEntries / static_cast<std::size_t>(ld - r0)));
+                std::max<std::size_t>(1, max_entries / static_cast<std::size_t>(ld - r0)));
             for (Index c0 = r0; c0 < r1; c0 += width) {
-                if (lower_updates && timedOut()) {
-                    return false;
+                const double work = static_cast<double>(std::min(width, r1 - c0)) * (ld - c0) *
+                                    (nc + kUpdateEntryWork);
+                update_work += work;
+                if (lower_updates || update_work > max_call_work_) {
+                    update_work = work;
+                    if (timedOut()) {
+                        return false;
+                    }
                 }
                 const Index c1 = std::min(r1, c0 + width);
                 const Index wm = ld - c0;

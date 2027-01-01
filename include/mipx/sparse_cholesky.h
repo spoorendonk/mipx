@@ -102,8 +102,9 @@ public:
     /// Numeric factorization of the matrix whose entries are `values`, aligned
     /// with the analyzed pattern. Returns false when a pivot is not finite, or
     /// when `deadline` passes or its stop flag is raised (checked before each
-    /// panel, and between update kernels and before returning with
-    /// lower-triangle BLAS updates enabled; error() says which).
+    /// panel and each setMaxCallWork() of updates, and between update kernels
+    /// and before returning with lower-triangle BLAS updates enabled; error()
+    /// says which).
     bool factorize(std::span<const Real> values, const PivotRule& rule,
                    const Deadline& deadline = {});
 
@@ -112,6 +113,14 @@ public:
 
     /// Compute only the lower part of wide inter-supernode updates with BLAS.
     void setLowerTriangleUpdates(bool enabled) { lower_triangle_updates_ = enabled; }
+
+    /// Most multiply-adds in one update, where a panel's 64 columns allow it,
+    /// and about the most between two checks of the deadline: twice it at
+    /// worst. A larger update is split, which can change its rounding.
+    // The default is about a second of one core. It splits the updates in a
+    // supernode whose rows times columns pass about 2^29, a block of 4 GB, and
+    // those between supernodes from one of more than 8192 columns (#1184).
+    void setMaxCallWork(double work) { max_call_work_ = work; }
 
     /// Threads of the BLAS that runs the supernode blocks, process-wide, applied
     /// at the next factorize(). Default 1. OpenBLAS takes the count. Apple's
@@ -154,6 +163,7 @@ private:
     void discardFailedAnalysis();
 
     bool lower_triangle_updates_ = false;
+    double max_call_work_ = 0x1p35;
     Index n_ = 0;
     std::vector<Index> perm_;   // perm_[new] = old (fill-reducing then postorder)
     std::vector<Index> iperm_;  // iperm_[old] = new

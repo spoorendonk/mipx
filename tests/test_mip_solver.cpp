@@ -16,11 +16,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <numeric>
@@ -42,6 +44,11 @@ struct MipSolverRestartAccess {
                                       Deadline deadline, double& work_units, Int& lp_iterations,
                                       Status& status) {
         return solver.repairPostsolvedPoint(x, obj, deadline, work_units, lp_iterations, status);
+    }
+};
+struct MipSolverRootBarrierAccess {
+    static void setMaxBytes(MipSolver& solver, std::size_t bytes) {
+        solver.root_barrier_max_bytes_ = bytes;
     }
 };
 }  // namespace mipx::test
@@ -1270,6 +1277,70 @@ TEST_CASE("MipSolver: a zero time limit stops in the root with the columns' boun
     CHECK(result.nodes <= 1);
     CHECK(result.best_bound == 0.0);
     checkSetCoverIncumbent(lp, result.solution);
+}
+
+// #1184: no factor of the barrier fits in one byte, so the root barrier fails
+// with time left. The dual simplex then solves the root, its work cap included.
+TEST_CASE("MipSolver: a root barrier that fails hands the root LP to the dual simplex", "[mip]") {
+    const auto lp = buildSlowRootSetCover(40, 300, 4);
+    auto solve = [&](RootLpPolicy policy, std::size_t max_bytes, MipLpStats& stats) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setRootLpPolicy(policy);
+        solver.setBarrierUseGpu(false);
+        test::MipSolverRootBarrierAccess::setMaxBytes(solver, max_bytes);
+        solver.load(lp);
+        auto result = solver.solve();
+        stats = solver.getLpStats();
+        return result;
+    };
+    MipLpStats stats;
+    const auto dual = solve(RootLpPolicy::DualDefault, 0, stats);
+    REQUIRE(dual.status == Status::Optimal);
+    solve(RootLpPolicy::BarrierRoot, 0, stats);
+    CHECK(stats.root_lp_capped_work == 0);  // the barrier solved it
+
+    const auto failed = solve(RootLpPolicy::BarrierRoot, 1, stats);
+    CHECK(failed.status == Status::Optimal);
+    CHECK_THAT(failed.objective, WithinAbs(dual.objective, 1e-6));
+    CHECK(stats.root_lp_capped_work > 0);
+    checkSetCoverIncumbent(lp, failed.solution);
+}
+
+// #1184: a raised stop flag ends the root LP with time left and without an
+// optimum, which is a failed root. The jump before it has found a point.
+TEST_CASE("MipSolver: a failed root LP keeps the point found before it", "[mip]") {
+    const bool maximize = GENERATE(false, true);
+    CAPTURE(maximize);
+    const Real sign = maximize ? -1.0 : 1.0;
+    auto lp = buildSlowRootSetCover(40, 300, 4);
+    lp.obj_offset = sign * 3.0;
+    if (maximize) {
+        lp.sense = Sense::Maximize;
+        for (auto& c : lp.obj) {
+            c = -c;
+        }
+    }
+    const std::atomic<bool> stop{true};
+    auto options = DualSimplexOptions::mip();
+    options.stop_flag = &stop;
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setLpOptions(options);
+    solver.load(lp);
+    const auto result = solver.solve();
+
+    CHECK(result.status == Status::Error);
+    REQUIRE(result.solution.size() == static_cast<std::size_t>(lp.num_cols));
+    checkSetCoverIncumbent(lp, result.solution);
+    Real objective = lp.obj_offset;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        objective += lp.obj[j] * result.solution[j];
+    }
+    CHECK_THAT(result.objective, WithinAbs(objective, 1e-6));
+    CHECK(sign * result.best_bound <= sign * result.objective);
 }
 
 // #1022: a root LP at its work cap is solved again on an LP's defaults, and

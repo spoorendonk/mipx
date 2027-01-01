@@ -9,6 +9,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <random>
+#include <string>
 #include <vector>
 
 using namespace mipx;
@@ -146,4 +147,26 @@ TEST_CASE("Barrier: the augmented system stops at its work limit", "[barrier][au
     for (int i = 0; i < 4; ++i) {
         CHECK(solver->factorize(ones, ones, 1e-8));
     }
+}
+
+TEST_CASE("Barrier: the augmented system refuses a factor above its memory cap",
+          "[barrier][augmented]") {
+    // L has 2 entries, as above, each a value and an index in two patterns.
+    const SparseMatrix a(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
+    const std::vector<Real> ones(2, 1.0);
+    constexpr std::size_t kBytes = 2 * (sizeof(Real) + 2 * sizeof(Index));
+    BarrierOptions opts;
+    opts.verbose = false;
+    opts.ordering = BarrierOrdering::Amd;
+    opts.ne_max_bytes = 1;  // the normal equations' cap, not this system's
+
+    auto solver = createCpuAugmentedSolver();
+    opts.augmented_max_bytes = kBytes - 1;
+    CHECK_FALSE(solver->setup(a, 1, 2, opts));
+    CHECK(solver->lastError().find("above the cap") != std::string::npos);
+
+    solver = createCpuAugmentedSolver();
+    opts.augmented_max_bytes = kBytes;
+    REQUIRE(solver->setup(a, 1, 2, opts));
+    CHECK(solver->factorize(ones, ones, 1e-8));
 }

@@ -97,6 +97,10 @@ struct BarrierOptions {
     // arrays of M itself against the same cap. 0 uses the memory available at
     // setup where the platform reports it (on Linux, bounded by cgroup headroom).
     std::size_t ne_max_bytes = 0;
+    // The same cap on the factor of the CPU augmented system, its pattern
+    // included (#1184). An option of its own, as under Auto ne_max_bytes hands
+    // the solve to this system. 0 uses the memory available, as above.
+    std::size_t augmented_max_bytes = 0;
     // Fraction of m above which a column of A counts as dense. The sparse
     // normal-equations path takes max(dense_col_fraction * m, 16) nonzeros as
     // its bar and leaves at most ne_max_dense_cols such columns (the densest)

@@ -264,22 +264,23 @@ void MipSolver::SolveRun::runCentralRounding(std::span<const Real> vertex) {
     }
 }
 
-MipResult MipSolver::SolveRun::rootTimeLimitResult() {
+MipResult MipSolver::SolveRun::rootStoppedResult(Status status) {
     finishGpuSearch();
     const Real proven = std::max(lp.provenBound(), root_resolve_bound);
     MipResult result;
-    result.status = Status::TimeLimit;
+    result.status = status;
     result.nodes = 1;
     result.lp_iterations = total_lp_iters;
     result.work_units = total_work;
     result.best_bound = proven > -kInf ? s.reportedBound(proven, incumbent) : -kInf;
     if (s.verbose_) {
         std::fflush(stdout);  // the LP solver's printf log comes first
+        const char* what = status == Status::TimeLimit ? "Time limit reached in the root LP"
+                                                       : "No root LP optimum";
         if (result.best_bound > -kInf) {
-            s.log_.log("Time limit reached in the root LP. Bound: %.10e\n",
-                       s.log_obj_sign_ * result.best_bound);
+            s.log_.log("%s. Bound: %.10e\n", what, s.log_obj_sign_ * result.best_bound);
         } else {
-            s.log_.log("Time limit reached in the root LP.\n");
+            s.log_.log("%s.\n", what);
         }
     }
     if (incumbent < kInf) {
@@ -1415,6 +1416,8 @@ std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
             opts.algorithm = s.barrier_algorithm_;
             opts.ordering = s.barrier_ordering_;
             opts.dualize = s.barrier_dualize_;
+            opts.ne_max_bytes = s.root_barrier_max_bytes_;
+            opts.augmented_max_bytes = s.root_barrier_max_bytes_;
             opts.stop_flag = stop_flag;
             solver.setOptions(opts);
             solver.load(s.problem_);
@@ -1456,8 +1459,19 @@ std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
     LpResult root_result;
     Int root_lp_iters_total = 0;
     double root_lp_work_total = 0.0;
+    // Whether a barrier or PDLP root gave a verdict. One that failed with time
+    // left hands the LP to the dual simplex below (#1184).
+    const auto rootDecided = [&](const char* method) {
+        const bool decided = root_result.status == Status::Optimal ||
+                             root_result.status == Status::Infeasible ||
+                             root_result.status == Status::Unbounded || s.timeLeft() <= 0.0;
+        if (!decided && s.verbose_) {
+            s.log_.log("Root %s failed: status %d. Going on with the dual simplex.\n", method,
+                       static_cast<int>(root_result.status));
+        }
+        return decided;
+    };
     if (s.root_lp_policy_ == RootLpPolicy::BarrierRoot) {
-        root_used_dual = false;
         const auto result = runRootBackend(RootBackend::Barrier, nullptr);
         root_result = result.lp_result;
         root_primals = result.primals;
@@ -1471,8 +1485,8 @@ std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
                 s.log_.log("Root barrier error: %s\n", result.error_message.c_str());
             }
         }
+        root_used_dual = !rootDecided("barrier");
     } else if (s.root_lp_policy_ == RootLpPolicy::PdlpRoot) {
-        root_used_dual = false;
         auto result = runRootBackend(RootBackend::Pdlp, nullptr);
         root_result = result.lp_result;
         root_primals = std::move(result.primals);
@@ -1483,6 +1497,7 @@ std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
         if (s.verbose_) {
             s.log_.log("Root PDLP mode%s.\n", result.used_gpu ? " (GPU backend)" : "");
         }
+        root_used_dual = !rootDecided("PDLP");
     } else if (s.root_lp_policy_ == RootLpPolicy::ConcurrentRootExperimental) {
         root_used_dual = false;
         s.lp_stats_.root_race_runs = 1;
@@ -1621,7 +1636,8 @@ std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
             s.log_.log("Root race winner=%s time=%.4fs\n", root_backend_used,
                        s.lp_stats_.root_race_winner_seconds);
         }
-    } else {
+    }
+    if (root_used_dual) {
         // A basis for the second solve, from the folded LP's optimum: folded, the
         // LP can end where it would not unfolded (#1112). Any other verdict is
         // left to that solve, which then starts cold.
@@ -1778,14 +1794,7 @@ std::optional<MipResult> MipSolver::SolveRun::solveRootLp() {
             std::fflush(stdout);  // the LP solver's printf log comes first
             s.log_.log("Root LP failed: status %d\n", static_cast<int>(root_result.status));
         }
-        MipResult result;
-        result.status = Status::Error;
-        result.nodes = 1;
-        result.lp_iterations = total_lp_iters;
-        result.work_units = total_work;
-        result.time_seconds = elapsed();
-        restoreProblem();
-        return result;
+        return rootStoppedResult(Status::Error);
     }
 
     root_bound = root_result.objective;
@@ -1887,14 +1896,7 @@ std::optional<MipResult> MipSolver::SolveRun::learnFromRootLp() {
             if (s.verbose_) {
                 s.log_.log("Root sync LP failed: status %d\n", static_cast<int>(sync.status));
             }
-            MipResult result;
-            result.status = Status::Error;
-            result.nodes = 1;
-            result.lp_iterations = total_lp_iters;
-            result.work_units = total_work;
-            result.time_seconds = elapsed();
-            restoreProblem();
-            return result;
+            return rootStoppedResult(Status::Error);
         }
         root_bound = sync.objective;
         root_primals = lp.getPrimalValues();
