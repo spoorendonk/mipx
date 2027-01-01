@@ -16,8 +16,6 @@ namespace {
 // integer columns (HighsMipSolverData::evaluateRootNode).
 constexpr Real kEarlyRestartShare = 0.1;
 
-constexpr Int kMaxRootRestarts = 10;
-
 struct FixedIntegers {
     Int fixed = 0;
     Int integers = 0;
@@ -107,25 +105,30 @@ bool MipSolver::rootRestartAllowed(Real incumbent, Real root_bound, bool presolv
                                  branch_subtree_history_enabled_;
     if (!root_restart_enabled_ || !presolve_ || per_column_data || problem_.hasNativeSos() ||
         incumbent == kInf || gapClosed(incumbent, root_bound) || timeLeft() <= 0.0 ||
-        node_limit_ <= 1 || root_restart_stats_.restarts >= kMaxRootRestarts) {
+        node_limit_ <= 1) {
         return false;
     }
     // A presolve that gave up leaves the fixed columns in, to count again.
     return root_restart_stats_.restarts == 0 || presolved;
 }
 
+// A later one fixes few columns more and solves the root LP again (#1186).
+bool MipSolver::fixingRestartLeft() const {
+    return root_restart_stats_.restarts == root_restart_stats_.for_big_ms;
+}
+
 bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved) const {
     if (!rootRestartAllowed(incumbent, root_bound, presolved)) {
         return false;
     }
-    return enoughFixed(countFixedIntegers(problem_)) || bigMRestartDue();
+    return (fixingRestartLeft() && enoughFixed(countFixedIntegers(problem_))) || bigMRestartDue();
 }
 
 MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solution,
                                     double root_work, Real root_bound, IncumbentObserver observer) {
     const FixedIntegers count = countFixedIntegers(problem_);
     const auto [fixed, integers] = count;
-    const bool for_big_ms = !enoughFixed(count);
+    const bool for_big_ms = !fixingRestartLeft() || !enoughFixed(count);
     ++root_restart_stats_.restarts;
     root_restart_stats_.columns_fixed += fixed;
     root_restart_stats_.for_big_ms += for_big_ms ? 1 : 0;

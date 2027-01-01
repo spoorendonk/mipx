@@ -1528,8 +1528,7 @@ TEST_CASE("Sub-MIP RINS: outside a sub-MIP it solves sub-MIPs and keeps the opti
 TEST_CASE("Sub-MIP RINS: after a root restart it runs on the point from before it",
           "[rootsubmip][rootrestart]") {
     std::mt19937 rng(9640);
-    Int guided = 0;    // Restarted solves with RINS and no point of the last run's own.
-    Int repeated = 0;  // Those with more than one restart.
+    Int guided = 0;  // Restarted solves with RINS and no point of the last run's own.
     for (Int k = 0; k < 300; ++k) {
         LpProblem lp = randomModel(rng, 8 + k % 5);
         if (k % 4 == 3) {
@@ -1561,12 +1560,9 @@ TEST_CASE("Sub-MIP RINS: after a root restart it runs on the point from before i
         CHECK(rins.skipped_no_point == 0);
         if (restarts > 0 && rins.tree_calls > 0) {
             guided += found_at < restarts ? 1 : 0;
-            repeated += found_at < restarts && restarts > 1 ? 1 : 0;
         }
     }
-    CAPTURE(guided, repeated);
     CHECK(guided > 0);
-    CHECK(repeated > 0);
 }
 
 TEST_CASE("Sub-MIP RINS: the first point after a root restart can be its own",

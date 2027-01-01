@@ -1205,9 +1205,9 @@ public:
     [[nodiscard]] bool getCutoffProbingContinuousBounds() const {
         return cutoff_probing_continuous_bounds_;
     }
-    /// Presolve the reduced model again and restart on it when the root's
-    /// global fixings settle at least 2.5% of the integer columns (#764).
-    /// On by default. It needs presolve, and is skipped with native SOS and
+    /// Presolve the reduced model again and restart on it, once in a solve, when
+    /// the root's global fixings settle at least 2.5% of the integer columns
+    /// (#764). On by default. It needs presolve, and is skipped with native SOS and
     /// with the branch observers and statistics kept per loaded column. After
     /// a restart the result's nodes, LP iterations, work and time are totals,
     /// and the other statistics are those of the last run.
@@ -2120,6 +2120,8 @@ private:
     /// Whether a root restart is possible, however much is fixed. `presolved`:
     /// this run's presolve reduced its model.
     [[nodiscard]] bool rootRestartAllowed(Real incumbent, Real root_bound, bool presolved) const;
+    /// Whether the one restart that fixed columns get in a solve is still to come.
+    [[nodiscard]] bool fixingRestartLeft() const;
     /// Whether the big-Ms that this run's cutoff probing shrank call for the one
     /// restart they get in a solve.
     [[nodiscard]] bool bigMRestartDue() const;

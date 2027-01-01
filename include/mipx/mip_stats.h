@@ -523,7 +523,9 @@ struct MipRootRestartStats {
     Int restarts = 0;
     Int columns_fixed = 0;  // Integer columns fixed at a restart, summed over them.
     Int before_cuts = 0;    // Restarts ahead of the cut loop (#918).
-    Int for_big_ms = 0;     // Restarts for smaller big-Ms alone (#1179), at most one.
+    // Restarts for smaller big-Ms (#1179), at most one: too few columns were
+    // fixed, or fixed columns had their one restart before it.
+    Int for_big_ms = 0;
     // Integer columns fixed ahead of the cut loop, those undone for being too
     // few included, summed over the runs.
     Int columns_fixed_before_cuts = 0;

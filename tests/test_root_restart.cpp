@@ -39,7 +39,6 @@ namespace {
 
 struct Counts {
     Int restarts = 0;
-    Int repeated = 0;        // Solves with more than one restart.
     Int found_after = 0;     // Solves whose answer was found after a restart.
     Int kept_incumbent = 0;  // Solves whose answer is the first restart's incumbent.
 };
@@ -98,7 +97,7 @@ Counts checkRandomModels(unsigned seed, Int models, Sense sense, Int threads, bo
             const auto& stats = solver.getRootRestartStats();
             CHECK(stats.columns_fixed >= stats.restarts);
             counts.restarts += stats.restarts;
-            counts.repeated += stats.restarts > 1 ? 1 : 0;
+            CHECK(stats.restarts <= 1);
             if (stats.restarts > 0) {
                 ++(best_observed < best_before - kObjTol ? counts.found_after
                                                          : counts.kept_incumbent);
@@ -188,7 +187,6 @@ TEST_CASE("Root restart: a point found after it maps back through both presolves
     const Counts counts = checkRandomModels(765, 150, Sense::Minimize, 1, true);
     CHECK(counts.found_after > 0);
     CHECK(counts.kept_incumbent > 0);
-    CHECK(counts.repeated > 0);
 }
 
 TEST_CASE("Root restart: maximization", "[rootrestart]") {
@@ -560,6 +558,7 @@ TEST_CASE("Early root restart: answers below a cutoff match enumeration", "[root
                 solver.load(lp);
                 const MipResult result = solver.solve();
                 before_cuts += solver.getRootRestartStats().before_cuts;
+                CHECK(solver.getRootRestartStats().restarts <= 1);
                 if (margin == 0.0) {
                     CHECK(result.status == Status::Infeasible);
                     CHECK(result.solution.empty());
@@ -591,6 +590,7 @@ TEST_CASE("Early root restart: an incumbent of the run's own", "[rootrestart]") 
         solver.load(lp);
         const MipResult result = solver.solve();
         before_cuts += solver.getRootRestartStats().before_cuts;
+        CHECK(solver.getRootRestartStats().restarts <= 1);
         if (!optimum) {
             CHECK(result.status == Status::Infeasible);
             continue;

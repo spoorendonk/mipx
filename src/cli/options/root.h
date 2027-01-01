@@ -58,7 +58,7 @@ struct RootOptions : OptionGroup {
     Option<bool> root_restart{
         *this,
         {"--[no-]root-restart",
-         "Presolve and solve again when the root fixes enough integer columns"},
+         "Presolve and solve again, once, when the root fixes enough integer columns"},
         &MipSolver::getRootRestart,
         &MipSolver::setRootRestart};
     Option<bool> early_root_restart{

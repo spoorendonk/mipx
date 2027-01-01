@@ -990,6 +990,7 @@ TEST_CASE("Cutoff probing: smaller big-Ms restart the root once", "[cutoffprobe]
                 CHECK(problem.col_upper == loaded.col_upper);
                 const auto& restarts = solver.getRootRestartStats();
                 CHECK(restarts.for_big_ms <= 1);
+                CHECK(restarts.restarts - restarts.for_big_ms <= 1);
                 CHECK(restarts.for_big_ms <= (presolve ? restarts.restarts : 0));
                 restarted[presolve] += restarts.for_big_ms;
                 kept[presolve] += solver.getCutoffProbingStats().big_m_shrink_kept > 0.0;
@@ -1000,4 +1001,80 @@ TEST_CASE("Cutoff probing: smaller big-Ms restart the root once", "[cutoffprobe]
     CHECK(kept[0] > 20);
     CHECK(restarted[0] == 0);  // A restart needs presolve.
     CHECK(restarted[1] > 20);
+}
+
+TEST_CASE("Cutoff probing: a root restarts for fixed columns and for smaller big-Ms, once each",
+          "[cutoffprobe][mip]") {
+    std::mt19937 rng(11860);
+    Int both = 0;
+    for (int trial = 0; trial < 400; ++trial) {
+        // A job shop, whose big-Ms shrink, and beside it a vertex cover on a
+        // 7-cycle, for binaries that the cutoff fixes.
+        constexpr Index kNodes = 7;
+        const JobShop shop(rng);
+        LpProblem loaded = shop.lp;
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < loaded.num_rows; ++i) {
+            const auto row = loaded.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                entries.push_back({i, row.indices[k], row.values[k]});
+            }
+        }
+        const Index first_node = loaded.num_cols;
+        std::array<Index, kNodes> cost{};
+        for (Index& c : cost) {
+            c = test::drawInt(rng, 1, 3);
+            loaded.obj.push_back(c);
+            loaded.col_lower.push_back(0.0);
+            loaded.col_upper.push_back(1.0);
+            loaded.col_type.push_back(VarType::Binary);
+        }
+        for (Index i = 0; i < kNodes; ++i) {
+            entries.push_back({loaded.num_rows + i, first_node + i, 1.0});
+            entries.push_back({loaded.num_rows + i, first_node + (i + 1) % kNodes, 1.0});
+            loaded.row_lower.push_back(1.0);
+            loaded.row_upper.push_back(kInf);
+        }
+        loaded.num_cols += kNodes;
+        loaded.num_rows += kNodes;
+        loaded.matrix = SparseMatrix(loaded.num_rows, loaded.num_cols, std::move(entries));
+        Index cover = std::accumulate(cost.begin(), cost.end(), Index{0});
+        for (unsigned code = 0; code < (1U << kNodes); ++code) {
+            Index total = 0;
+            bool covers = true;
+            for (Index i = 0; i < kNodes; ++i) {
+                const bool taken = (code >> i) & 1U;
+                total += taken ? cost[i] : 0;
+                covers = covers && (taken || ((code >> ((i + 1) % kNodes)) & 1U));
+            }
+            cover = covers ? std::min(cover, total) : cover;
+        }
+        const Real best = shop.best() + cover;
+
+        for (const Int threads : {1, 4}) {
+            if (threads > 1 && trial >= 40) {
+                continue;
+            }
+            CAPTURE(trial, threads);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setCutsEnabled(false);
+            solver.setPreRootFeasibilityJumpObjectiveWork(0);
+            solver.setRootSubMipsEnabled(false);
+            solver.setNumThreads(threads);
+            solver.setCutoffProbingContinuousBounds(true);
+            solver.setObjectiveCutoff(best + 1.0);
+            solver.load(loaded);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(best, 1e-5));
+            CHECK(result.best_bound <= best + 1e-5);
+            const auto& restarts = solver.getRootRestartStats();
+            CHECK(restarts.for_big_ms <= 1);
+            CHECK(restarts.restarts - restarts.for_big_ms <= 1);
+            both += restarts.restarts == 2 ? 1 : 0;
+        }
+    }
+    INFO("solves with both restarts: " << both);
+    CHECK(both > 3);
 }

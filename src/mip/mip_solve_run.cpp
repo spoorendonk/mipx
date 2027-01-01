@@ -1936,7 +1936,7 @@ std::optional<MipResult> MipSolver::SolveRun::learnFromRootLp() {
     // need not separate on. Nothing is kept unless the run ends here, as the
     // cuts and the certificates below must hold without an incumbent.
     if (s.early_root_restart_enabled_ && s.exact_refinement_mode_ == ExactRefinementMode::Off &&
-        lp.getStatus() == Status::Optimal &&
+        lp.getStatus() == Status::Optimal && s.fixingRestartLeft() &&
         s.rootRestartAllowed(std::min(incumbent, s.restart_cutoff_), root_bound, did_presolve)) {
         if (saved_root_lower.empty()) {
             saved_root_lower = s.problem_.col_lower;

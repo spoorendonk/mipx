@@ -650,7 +650,13 @@ la19-10, orb01-10 and orb04-10 of `jobshop`, and on four job shops not in the li
 la20-10, orb02-10, orb07-10 and orb09-10. It was written after counts on la10-9,
 la04-10 and orb10-8, which are in no part. #1182 (the limit on node cuts) was judged on
 the 16 `landing` models of both parts, and the logs of landing-13-50-r3, which is in no
-part, were read before the change was written.
+part, were read before the change was written. #1186 (one root restart) was judged on
+one permuted copy each of seven `location` models of `time` that restarted twice in
+older logs: capa-10000-50x400 and capb-5000-50x200 split, capc-5750-50x200,
+capc-5750-50x400, capc-6500-50x400, capc-6500-100x400 and capc-7250-50x200 single.
+It was also judged on a copy of capb-6000-100x400 split, which is in no part. That
+model, and capa-12000-100x400 and capb-6000-100x400 single, in no part either, were
+compared before the rule was set.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.

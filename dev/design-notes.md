@@ -91,6 +91,14 @@ turn on.
   with a standard error of 1.2 %, 28 of 48 runs solved against 26, and 0.962 of
   the time with one of 4.3 %. Strong branching freezes the factors, and updates
   on frozen ones take the product form, also in the node LP after it.
+- **Fixed columns restart the root once in a solve** (#1186), and not up to ten
+  times as before: a later restart fixed few columns more and solved the root LP
+  again. On 17 permuted copies that restart at least twice, 120 s of CPU time, one
+  thread: 0.875 of the instructions on the mean of the 16 solved by both, 0.908
+  without the model that gains most, 12 better and 3 worse. The gain is on the
+  location models, 0.764. On the nine of other kinds it is 0.97, and 1.04
+  without swath2, with neos1 at 1.46 and neos-3083819-nubu at 1.37. irp, for which
+  repeated restarts were kept, restarts once in each of the four orders tried.
 - A presolve default belongs where it was measured. `PresolveOptions`' member
   defaults are an LP's under any method; a rule that only one LP method's
   panel or a MIP panel supports goes on in `PresolveOptions::dualSimplex()`,

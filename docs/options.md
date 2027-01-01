@@ -237,7 +237,7 @@ Probing, restarts and learning at the root (MIP):
                                           Keep the bounds that --cutoff-probing finds for continuous
                                           columns, and restart once when they make the big-Ms enough
                                           smaller (default off)
-  --[no-]root-restart                     Presolve and solve again when the root fixes enough
+  --[no-]root-restart                     Presolve and solve again, once, when the root fixes enough
                                           integer columns (default on)
   --early-root-restart                    Test for a restart before the root cut loop too (default
                                           off)
