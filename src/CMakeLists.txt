@@ -19,6 +19,7 @@ add_library(mipx STATIC
     lp/barrier_dual.cpp
     lp/barrier_cpu.cpp
     lp/barrier_presolve.cpp
+    lp/cgroup_memory.cpp
     lp/amd_ordering.cpp
     lp/nd_ordering.cpp
     lp/nd_separator.cpp

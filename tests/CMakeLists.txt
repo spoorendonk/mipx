@@ -65,6 +65,7 @@ add_executable(mipx-tests
     test_barrier_hsd.cpp
     test_barrier_gap.cpp
     test_barrier_time_limit.cpp
+    test_cgroup_memory.cpp
     test_sparse_cholesky.cpp
     test_amd_ordering.cpp
     test_nd_ordering.cpp
@@ -129,7 +130,8 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 # of mod-k cuts (src/cuts/gfk_solve.h, #756), the lifted covers of the
 # shared cut generation (src/cuts/cover_lifting.h, #757), and parity
 # fixing's GF(2) system (src/presolve/parity_system.h, #871), and the
-# implied integer columns (src/mip/implied_integers.h, #1149).
+# implied integer columns (src/mip/implied_integers.h, #1149), and the cgroup
+# memory headroom (src/lp/cgroup_memory.h, #1187).
 set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
     test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp test_triangular_crash.cpp
     test_nd_ordering.cpp test_presolve.cpp test_gfk_solve.cpp
@@ -139,7 +141,7 @@ set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test
     test_set_local_search.cpp
     test_implied_integers.cpp
     test_mod_k_aggregation.cpp test_path_separator.cpp test_cover_lifting.cpp
-    test_sparse_work_vector.cpp test_clique_separator.cpp
+    test_sparse_work_vector.cpp test_clique_separator.cpp test_cgroup_memory.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES
     ${PROJECT_SOURCE_DIR}/src
 )

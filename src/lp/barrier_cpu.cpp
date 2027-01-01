@@ -3,6 +3,7 @@
 //   CpuSparseCholeskySolver — Normal Equations + sparse supernodal LL' (MOSEK style)
 //   CpuAugmentedSolver      — Augmented system + sparse LDL' (HiPO/Zanetti-Gondzio)
 
+#include "cgroup_memory.h"
 #include "mipx/amd_ordering.h"
 #include "mipx/solve_clock.h"
 #include "mipx/sparse_cholesky.h"
@@ -14,12 +15,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
 #include <numeric>
-#include <optional>
 #include <set>
 #include <string>
 #include <unistd.h>
@@ -412,58 +411,6 @@ static Index findInColumn(const SymbolicFact& sym, Index k, Index j) {
     return -1;
 }
 
-// First unsigned number in a one-line file, or nullopt (missing, or "max").
-std::optional<unsigned long long> readNumberFile(const std::string& path) {
-    std::FILE* f = std::fopen(path.c_str(), "r");
-    if (f == nullptr) {
-        return std::nullopt;
-    }
-    unsigned long long v = 0;
-    const bool ok = std::fscanf(f, "%llu", &v) == 1;
-    std::fclose(f);
-    return ok ? std::optional{v} : std::nullopt;
-}
-
-// Headroom left under this process's cgroup v2 memory limit, or nullopt
-// without one: in a container or systemd slice the cgroup's OOM killer, not
-// the machine's free memory, is what ends an oversized factor.
-std::optional<std::size_t> cgroupHeadroom() {
-    std::FILE* f = std::fopen("/proc/self/cgroup", "r");
-    if (f == nullptr) {
-        return std::nullopt;
-    }
-    char line[4096];
-    std::string path;
-    while (std::fgets(line, sizeof line, f) != nullptr) {
-        // cgroup v2: the single line "0::/path".
-        if (std::strncmp(line, "0::", 3) == 0) {
-            path = line + 3;
-            while (!path.empty() && (path.back() == '\n' || path.back() == '\r')) {
-                path.pop_back();
-            }
-            break;
-        }
-    }
-    std::fclose(f);
-    if (path.empty()) {
-        return std::nullopt;
-    }
-    // The limit may sit on any ancestor (a slice above the process's scope):
-    // the least headroom on the way up to the root binds.
-    std::optional<std::size_t> least;
-    while (!path.empty() && path != "/") {
-        const std::string dir = "/sys/fs/cgroup" + path;
-        const auto max = readNumberFile(dir + "/memory.max");
-        const auto current = readNumberFile(dir + "/memory.current");
-        if (max && current) {
-            const auto h = static_cast<std::size_t>(*max > *current ? *max - *current : 0);
-            least = least ? std::min(*least, h) : h;
-        }
-        path.resize(path.rfind('/'));
-    }
-    return least;
-}
-
 // The cap on a factor: `max_bytes`, a BarrierOptions cap, where set, else the
 // memory available now: Linux MemAvailable (which counts reclaimable
 // page cache), or free physical pages, bounded by the cgroup's headroom. A
@@ -495,7 +442,8 @@ std::size_t factorMemoryCap(std::size_t max_bytes) {
         }
     }
 #endif
-    if (const auto headroom = cgroupHeadroom()) {
+    if (const auto headroom =
+            detail::cgroupHeadroom("/sys/fs/cgroup", detail::processCgroupPath())) {
         // At least 1 byte: 0 would read as "no cap".
         const std::size_t h = std::max<std::size_t>(*headroom, 1);
         cap = cap == 0 ? h : std::min(cap, h);
