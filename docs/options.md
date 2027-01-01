@@ -453,7 +453,7 @@ Conflicts and restarts in the tree (MIP):
   --[no-]conflict-watches                 Find the learned conflicts that act at a node by its
                                           changed bounds, once there are enough to be worth it. The
                                           same search, unless a work limit counts the conflicts
-                                          read. One thread only (default off)
+                                          read. One thread only (default on)
   --[no-]conflict-back-off                Learn conflicts at fewer nodes while they give little.
                                           Serial tree (default off)
   --[no-]bound-conflict-learning          Learn 1-UIP conflicts of bound changes. More than one

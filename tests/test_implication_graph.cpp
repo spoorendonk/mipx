@@ -1049,6 +1049,7 @@ TEST_CASE("Root LP look-ahead bound clauses coexist with watched tree no-goods",
     solver.setConflictRayShorteningEnabled(true);
     solver.setRootLpLookaheadEnabled(true);
     solver.setNumThreads(1);
+    solver.setConflictWatchesEnabled(false);
     solver.load(model);
 
     REQUIRE(solver.solve().status == Status::Infeasible);

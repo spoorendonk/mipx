@@ -42,6 +42,7 @@ On by default at one thread:
 |---|---|---|
 | Conflict learning, all kinds | saves time: prunes and fixes | with `--parallel-conflicts` (off) |
 | Rows and learned conflicts in turn before a node's LP (`--node-propagation-loop`) | tightens bounds and saves time | with `--parallel-conflicts` (off): each worker in a domain of its own, and it credits the clauses it used through its buffer |
+| Finding the learned conflicts that act at a node by its changed bounds (`--conflict-watches`) | saves time: same search, fewer of them read | never: a read moves watches, so what a node reads, and where the work limit stops it, would depend on timing |
 | Cuts at tree nodes (`--node-cuts`, `--node-tableau-cuts`) | tightens bounds | never |
 | The root's cuts in the tree's LPs | tightens bounds | with `--parallel-root-cuts` (off) |
 | Taking slack root cuts out of the LP and putting them back (`--root-cut-removal`) | saves time: smaller LPs | never |
@@ -56,10 +57,8 @@ Opt-in, and without effect on several threads unless the entry says otherwise:
 - node order: `--plunge-depth` finds points and saves time, as a child's LP starts
   from its parent's; `--best-bound-interval` tightens the global bound;
   `--serial-node-policy` does either, by the policy;
-- conflicts, even with `--parallel-conflicts`: `--conflict-watches` saves time (a
-  read moves watches, so on several workers what a node reads, and where the work
-  limit stops it, would depend on timing), as does `--conflict-back-off`, whose
-  interval follows the whole search's counts,
+- conflicts, even with `--parallel-conflicts`: `--conflict-back-off` saves time (its
+  interval follows the whole search's counts),
   `--reconvergence-cuts` tightens bounds, and the conflicts that
   `--systematic-probing`, `--root-rapid-learning` and `--root-lp-lookahead` find at
   the root save time (their bounds are kept). `--conflict-lp-proofs`,

@@ -723,7 +723,7 @@ public:
     /// these only when the pool is large enough for it to save work. The search
     /// stays the same where the work limit of that propagation does not stop it
     /// and setConflictBackOffEnabled(), which counts what is read, is off.
-    /// No effect with more than one thread. Off by default.
+    /// No effect with more than one thread. On by default.
     void setConflictWatchesEnabled(bool enabled) { conflict_watches_enabled_ = enabled; }
     /// Learn conflicts at fewer nodes of the serial tree, down to one in 64, while
     /// they tighten and close little for their work. The other nodes still count
@@ -2415,7 +2415,7 @@ private:
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_branch_override_enabled_ = true;
-    bool conflict_watches_enabled_ = false;
+    bool conflict_watches_enabled_ = true;
     bool conflict_bench_stats_ = false;
     bool conflict_back_off_enabled_ = false;
     bool conflict_replay_enabled_ = false;

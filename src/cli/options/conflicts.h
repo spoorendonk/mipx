@@ -22,7 +22,7 @@ struct ConflictOptions : OptionGroup {
          "Find the learned conflicts that act at a node by its changed bounds, once there are "
          "enough to be worth it. The same search, unless a work limit counts the conflicts "
          "read. One thread only"},
-        false,
+        true,
         &MipSolver::setConflictWatchesEnabled};
     Option<bool> conflict_back_off{
         *this,

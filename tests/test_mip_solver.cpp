@@ -4489,6 +4489,7 @@ TEST_CASE("MipSolver: watched no-goods preserve age purging", "[mip][conflicts]"
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setConflictWatchesEnabled(false);
     solver.load(buildSearchStagnationMip());
 
     const auto scan = solver.solve();
@@ -4543,6 +4544,7 @@ TEST_CASE("MipSolver: bound conflicts learn and tighten serial nodes", "[mip][co
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setNodePropagationLoopEnabled(false);  // Its rows leave the clauses no bound.
+    solver.setConflictWatchesEnabled(false);
     solver.load(buildSearchStagnationMip());
 
     REQUIRE(solver.solve().status == Status::Infeasible);
@@ -4782,6 +4784,7 @@ TEST_CASE("MipSolver: watched no-goods preserve serial reuse across solves", "[m
     solver.setStrongBranchingEnabled(false);
     solver.setConflictRayShorteningEnabled(true);
     solver.setConflictBenchStats(true);
+    solver.setConflictWatchesEnabled(false);
     solver.load(lp);
     const auto scan = solver.solve();
     const auto stats = solver.getConflictStats();

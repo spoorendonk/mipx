@@ -37,7 +37,7 @@ CORPUS = (
 PILOT = ("mod010", "gt2", "stein9inf")
 ARMS = {
     "baseline": (),
-    "watches": ("--conflict-watches",),
+    "no-watches": ("--no-conflict-watches",),
     "no-1uip": ("--no-bound-conflict-learning",),
     "lp-proofs": ("--conflict-lp-proofs",),
     "reconvergence": ("--reconvergence-cuts",),
