@@ -1,3 +1,6 @@
+// prepareCliqueTable and finaliseCliqueTable are translated from HiGHS 1.16;
+// see propagator_domain.cpp.
+
 #pragma once
 
 #include "mipx/deadline.h"

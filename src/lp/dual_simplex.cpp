@@ -1,3 +1,8 @@
+// A part of this file is translated from HiGHS 1.16.0; the rest is mipx's own.
+// The translated part: computePow2EquilibrationScaling, from scaleLp() and
+// equilibrationScaleMatrix() in highs/lp_data/HighsLpUtils.cpp. HiGHS's licence
+// is in dual_simplex_pass.cpp.
+
 #include "mipx/dual_simplex.h"
 
 #include "dual_simplex_pass.h"

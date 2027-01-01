@@ -1,3 +1,8 @@
+// A part of this file is translated from HiGHS 1.16; the rest is mipx's own.
+// The translated part: the Forrest-Tomlin update and its solves, from
+// HFactor::updateFT, ftranFT and btranFT in highs/util/HFactor.cpp. HiGHS's
+// licence is in rank_revealing_lu.h.
+
 #include "mipx/lu.h"
 
 #include "../simd.h"

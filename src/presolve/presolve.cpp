@@ -16,6 +16,15 @@
 //   implied-free test and the substitution are mipx's own.
 // - Presolver::removeDominatedColumns, the dominated and forcing column tests:
 //   HPresolve::detectDominatedCol in highs/presolve/HPresolve.cpp.
+// - Presolver::dualFixing, its substitution: substituteCol of
+//   HPresolve::dualFixing in highs/presolve/HPresolveDualFixing.cpp (1.16.1).
+// - Presolver::strengthenIntegerRows and Presolver::probeSingleEquations:
+//   blocks of HPresolve::rowPresolve, the first with strengthenCoefs, in
+//   highs/presolve/HPresolve.cpp (1.16.1).
+// - Presolver::sparsify: HPresolve::sparsify in
+//   highs/presolve/HPresolveSparsify.cpp (1.16.1).
+// - Presolver::normaliseCliqueRows: HPresolve::normaliseCliqueRows in
+//   highs/presolve/HPresolveProbingUtil.cpp (1.16.1).
 //
 // HiGHS's licence:
 //

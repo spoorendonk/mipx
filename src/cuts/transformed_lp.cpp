@@ -1,3 +1,5 @@
+// Translated from HiGHS 1.16.1; see transformed_lp.h.
+
 #include "transformed_lp.h"
 
 #include "cut_generation.h"

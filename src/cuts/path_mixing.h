@@ -1,7 +1,8 @@
 #pragma once
 
-// The path mixing cut of HiGHS 1.16.1's highs/mip/HighsPathSeparator.cpp
-// (#761). HiGHS's licence is in src/presolve/presolve_clique_table.h.
+// The path mixing cut, translated from HiGHS 1.16.1's
+// highs/mip/HighsPathSeparator.cpp (#761). HiGHS's licence is in
+// src/presolve/presolve_clique_table.h.
 
 #include "mipx/core.h"
 #include "mipx/lp_problem.h"

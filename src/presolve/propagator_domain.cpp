@@ -1,4 +1,5 @@
-// The clique table's domain and HiGHS 1.16's prepareProbing and
+// The clique table's domain, mipx's own, and prepareCliqueTable and
+// finaliseCliqueTable, translated from HiGHS 1.16's prepareProbing and
 // finaliseProbing (highs/presolve/HPresolveProbingUtil.cpp), shared by the
 // enumeration and probing passes. HiGHS's licence is in enumeration.h.
 

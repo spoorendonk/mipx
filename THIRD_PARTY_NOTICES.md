@@ -1,9 +1,11 @@
 # Third-party notices
 
-mipx contains code translated from HiGHS. Each translated file carries the
-project's notice at its head and names the source files and version it
-follows. The documentation site also ships two JavaScript libraries and an
-icon, which are no part of the solver.
+mipx contains code translated from HiGHS. The head of each translated file
+says so and names the version it follows. It also names the source files and
+either carries the project's notice or names the file in `src/` that does; of
+a source file and its header, one may point to the other for this. The
+documentation site also ships two JavaScript libraries and icons, which are no
+part of the solver.
 
 ## HiGHS
 
@@ -22,10 +24,72 @@ Translated in mipx:
   `HighsLinearSumBounds` (HiGHS 1.16: `highs/presolve/HPresolve.cpp`,
   `highs/util/HighsLinearSumBounds.h`, `highs/util/HighsLinearSumBounds.cpp`).
 - `src/presolve/presolve.cpp`, in part: single-equation dual fixing,
-  the selection loop of `HPresolve::aggregator()` and
+  the selection loop of `HPresolve::aggregator()` with its tests for implied
+  integral columns and implied row duals, and
   `HPresolve::detectDominatedCol()` (HiGHS 1.16:
   `highs/presolve/HPresolveDualFixing.cpp`,
-  `highs/presolve/HPresolveAggregator.cpp`, `highs/presolve/HPresolve.cpp`).
+  `highs/presolve/HPresolveAggregator.cpp`,
+  `highs/presolve/HPresolveImpliedInts.cpp`, `highs/presolve/HPresolve.cpp`);
+  the substitution of `HPresolve::dualFixing()`, the strengthening of integer
+  rows and the probing of single equations of `HPresolve::rowPresolve()`,
+  `HPresolve::sparsify()` and `HPresolve::normaliseCliqueRows()` (HiGHS 1.16.1:
+  `highs/presolve/HPresolveDualFixing.cpp`, `highs/presolve/HPresolve.cpp`,
+  `highs/presolve/HPresolveSparsify.cpp`,
+  `highs/presolve/HPresolveProbingUtil.cpp`).
+- `src/presolve/presolve_clique_table.h`,
+  `src/presolve/presolve_clique_table.cpp`, `src/presolve/clique_search.cpp`:
+  the parts of `HighsCliqueTable` that presolve and the clique separation use
+  (HiGHS 1.16.1: `highs/mip/HighsCliqueTable.h`,
+  `highs/mip/HighsCliqueTable.cpp`).
+- `src/presolve/presolve_probing.h`, `src/presolve/presolve_probing.cpp`,
+  `src/presolve/binary_prober.h`: `HPresolve::runProbing()`,
+  `HPresolve::computeProbingScore()`, `HighsImplications::runProbing()` and
+  `HighsImplications::computeImplications()` (HiGHS 1.16:
+  `highs/presolve/HPresolveProbing.cpp`, `highs/mip/HighsImplications.cpp`).
+- `src/presolve/enumeration.h`, `src/presolve/enumeration.cpp`:
+  `HPresolve::enumerateSolutions()` and `HPresolve::computeProbingScore()`
+  (HiGHS 1.16: `highs/presolve/HPresolveEnumeration.cpp`,
+  `highs/presolve/HPresolveProbing.cpp`).
+- `src/presolve/propagator_domain.h`, `src/presolve/propagator_domain.cpp`, in
+  part: `HPresolve::prepareProbing()` and `HPresolve::finaliseProbing()`
+  (HiGHS 1.16: `highs/presolve/HPresolveProbingUtil.cpp`).
+- `src/presolve/dominated_columns.h`, `src/presolve/dominated_columns.cpp`:
+  `HPresolve::dominatedColumns()` (HiGHS 1.16.1:
+  `highs/presolve/HPresolveDominatedCols.cpp`).
+- `src/presolve/cdouble.h`: the compensated double `HighsCDouble`, the
+  operations mipx uses (HiGHS 1.16.1: `highs/util/HighsCDouble.h`).
+- `src/presolve/integral_scale.h`: `HighsIntegers::denominator()` and
+  `HighsIntegers::integralScale()` (HiGHS 1.16.1:
+  `highs/util/HighsIntegers.h`).
+- `src/cuts/cut_generation.h`, `src/cuts/cut_generation.cpp`,
+  `src/cuts/cover_lifting.h`, `src/cuts/cover_lifting.cpp`: the cut generation
+  of `HighsCutGeneration`, with its lifted covers (HiGHS 1.16.1:
+  `highs/mip/HighsCutGeneration.cpp`).
+- `src/cuts/transformed_lp.h`, `src/cuts/transformed_lp.cpp`:
+  `HighsTransformedLp` (HiGHS 1.16.1: `highs/mip/HighsTransformedLp.h`,
+  `highs/mip/HighsTransformedLp.cpp`).
+- `src/cuts/mod_k_aggregation.cpp`: `HighsModkSeparator`, with
+  `HighsCutGeneration::generateCut()` (HiGHS 1.16.1:
+  `highs/mip/HighsModkSeparator.cpp`, `highs/mip/HighsCutGeneration.cpp`).
+- `src/cuts/gfk_solve.h`, `src/cuts/gfk_solve.cpp`: `HighsGFkSolve` and its
+  splay tree (HiGHS 1.16.1: `highs/mip/HighsGFkSolve.h`,
+  `highs/mip/HighsGFkSolve.cpp`, `highs/util/HighsSplay.h`).
+- `src/cuts/path_separator.cpp`, `src/cuts/path_mixing.h`,
+  `src/cuts/path_mixing.cpp`: `HighsPathSeparator` (HiGHS 1.16.1:
+  `highs/mip/HighsPathSeparator.cpp`).
+- `src/cuts/tableau_separator.cpp`: `HighsTableauSeparator` (HiGHS 1.16.1:
+  `highs/mip/HighsTableauSeparator.cpp`).
+- `src/cuts/clique_separator.cpp`: `HighsCliqueTable::separateCliques()` and
+  the probing of `HighsImplications::separateImpliedBounds()` (HiGHS 1.16.1:
+  `highs/mip/HighsCliqueTable.cpp`, `highs/mip/HighsImplications.cpp`).
+- `src/mip/sub_mip.cpp`, in part: the RENS, RINS and reduced-cost sub-MIPs of
+  `HighsPrimalHeuristics` and the dive of `HighsSearch` they share (HiGHS 1.16:
+  `highs/mip/HighsPrimalHeuristics.cpp`, `highs/mip/HighsSearch.cpp`).
+- `src/lp/lu.cpp`, in part: the Forrest-Tomlin update `HFactor::updateFT()` and
+  its solves `ftranFT()` and `btranFT()` (HiGHS 1.16: `highs/util/HFactor.cpp`).
+- `src/lp/dual_simplex.cpp`, in part: the equilibration scaling of `scaleLp()`
+  and `equilibrationScaleMatrix()` (HiGHS 1.16.0:
+  `highs/lp_data/HighsLpUtils.cpp`).
 - `src/lp/dual_simplex_pass.cpp`, in part: the dual ratio test of `HEkkDualRow`
   and the cost perturbation of `HEkk::initialiseCost()`, with the deviations
   the file's head names (first translated from an unrecorded version,

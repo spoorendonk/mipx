@@ -1,6 +1,8 @@
 // Clique cuts from a search over a whole clique table, and the probing that
-// fills it (#903): HiGHS 1.16.1's HighsCliqueTable::separateCliques and the
-// probing of HighsImplications::separateImpliedBounds. HiGHS's licence is in
+// fills it (#903), translated from HiGHS 1.16.1's
+// HighsCliqueTable::separateCliques (highs/mip/HighsCliqueTable.cpp) and the
+// probing of HighsImplications::separateImpliedBounds
+// (highs/mip/HighsImplications.cpp). HiGHS's licence is in
 // src/presolve/presolve_clique_table.h.
 //
 // Per call, as HiGHS's round: each fractional binary not probed before is

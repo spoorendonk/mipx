@@ -1,7 +1,7 @@
 #pragma once
 
-// The LP relaxation shifted to its bounds at a point: HiGHS 1.16.1's
-// highs/mip/HighsTransformedLp.{h,cpp} (#755). HiGHS's licence is in
+// The LP relaxation shifted to its bounds at a point, translated from HiGHS
+// 1.16.1's highs/mip/HighsTransformedLp.{h,cpp} (#755). HiGHS's licence is in
 // src/presolve/presolve_clique_table.h.
 //
 // Deviations from HiGHS. The first two keep every step a relaxation; no other

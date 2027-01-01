@@ -1,3 +1,7 @@
+// Translated from HiGHS 1.16.1: highs/presolve/HPresolveDominatedCols.cpp
+// (HPresolve::dominatedColumns), with the deviations named below. HiGHS's
+// licence is in presolve_clique_table.h.
+
 #pragma once
 
 #include "mipx/core.h"
@@ -26,11 +30,10 @@ struct DominatedColumns {
 /// The work findDominatedColumns may do beyond its limit for each column fixed.
 inline constexpr std::int64_t kDominatedColumnBonus = 10'000;
 
-/// Pairwise dominated columns of a MIP (#966), after HiGHS 1.16.1's
-/// HPresolve::dominatedColumns (HPresolveDominatedCols.cpp; its licence is in
-/// presolve_clique_table.h). See Achterberg et al. 2020, "Presolve Reductions
-/// in Mixed Integer Programming", section 6.4, and Gamrath et al. 2015,
-/// "Progress in presolving for mixed integer programming".
+/// Pairwise dominated columns of a MIP (#966). See Achterberg et al. 2020,
+/// "Presolve Reductions in Mixed Integer Programming", section 6.4, and
+/// Gamrath et al. 2015, "Progress in presolving for mixed integer
+/// programming".
 ///
 /// With every row written as <=, x_j dominates x_k if neither its cost nor any
 /// of its coefficients is greater than x_k's (in a row with two finite sides

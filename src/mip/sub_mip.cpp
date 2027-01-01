@@ -1,3 +1,10 @@
+// Parts of this file are translated from HiGHS 1.16; the rest is mipx's own.
+// The translated parts: the RENS, RINS and reduced-cost sub-MIPs, from
+// highs/mip/HighsPrimalHeuristics.cpp (RENS, RINS, rootReducedCost,
+// solveSubMip), and the dive they share, from highs/mip/HighsSearch.cpp, with
+// the deviations named at each. HiGHS's licence is in
+// src/presolve/presolve_clique_table.h.
+
 #include "sub_mip.h"
 
 #include "../heuristics/common.h"

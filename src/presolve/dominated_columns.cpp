@@ -1,3 +1,5 @@
+// Translated from HiGHS 1.16.1; see dominated_columns.h.
+
 #include "dominated_columns.h"
 
 #include "cdouble.h"
