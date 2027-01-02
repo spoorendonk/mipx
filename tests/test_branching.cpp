@@ -42,7 +42,7 @@ TEST_CASE("createChildren produces correct child nodes", "[branching]") {
     BnbNode parent;
     parent.id = 5;
     parent.depth = 3;
-    parent.basis = {BasisStatus::Basic, BasisStatus::AtLower};
+    parent.basis = StoredBasis(std::vector{BasisStatus::Basic, BasisStatus::AtLower});
 
     auto [left, right] = createChildren(parent, 0, 2.7);
 

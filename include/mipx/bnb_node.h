@@ -6,6 +6,7 @@
 #include "mipx/deadline.h"
 #include "mipx/lp_solver.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -67,6 +68,34 @@ struct TreeRowStatus {
     BasisStatus status;
 };
 
+/// A basis as an open node keeps it: a byte a status, where BasisStatus takes 4.
+/// On models with many columns it is most of the node's memory (#1215).
+class StoredBasis {
+public:
+    StoredBasis() = default;
+    explicit StoredBasis(std::span<const BasisStatus> basis) : statuses_(basis.size()) {
+        std::ranges::transform(basis, statuses_.begin(), [](BasisStatus status) {
+            return static_cast<std::uint8_t>(status);
+        });
+    }
+
+    bool empty() const { return statuses_.empty(); }
+    std::size_t size() const { return statuses_.size(); }
+
+    /// Replaces what `basis` holds.
+    void copyTo(std::vector<BasisStatus>& basis) const {
+        basis.resize(statuses_.size());
+        std::ranges::transform(statuses_, basis.begin(), [](std::uint8_t status) {
+            return static_cast<BasisStatus>(status);
+        });
+    }
+
+    bool operator==(const StoredBasis&) const = default;
+
+private:
+    std::vector<std::uint8_t> statuses_;
+};
+
 /// A node in the branch-and-bound tree.
 struct BnbNode {
     Int id = -1;
@@ -89,7 +118,7 @@ struct BnbNode {
     Real parent_objective = -kInf;
 
     /// Basis snapshot for warm-starting LP.
-    std::vector<BasisStatus> basis;
+    StoredBasis basis;
     Index basis_rows = 0;
     /// Of the serial tree's own rows, past basis_rows, the ones that are not
     /// basic in the basis (#952).

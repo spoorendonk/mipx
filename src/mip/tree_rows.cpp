@@ -23,16 +23,15 @@ void TreeRows::age(const DualSimplexSolver& lp) {
 }
 
 void TreeRows::store(const DualSimplexSolver& lp, BnbNode& node) const {
-    node.basis = lp.getBasis();
+    const auto basis = lp.getBasis();
     const auto first = static_cast<std::size_t>(lp.numCols() + first_row_);
     node.tree_rows.clear();
     for (std::size_t k = 0; k < rows_.size(); ++k) {
-        if (node.basis[first + k] != BasisStatus::Basic) {
-            node.tree_rows.push_back({rows_[k].cut, node.basis[first + k]});
+        if (basis[first + k] != BasisStatus::Basic) {
+            node.tree_rows.push_back({rows_[k].cut, basis[first + k]});
         }
     }
-    node.basis.resize(first);
-    node.basis.shrink_to_fit();
+    node.basis = StoredBasis(std::span(basis).first(first));
     node.basis_rows = first_row_;
 }
 
@@ -58,7 +57,7 @@ TreeRows::Installed TreeRows::install(DualSimplexSolver& lp, const BnbNode& node
     std::vector<Index> old;
     std::size_t num_kept = 0;
     std::size_t num_needed_rows = 0;
-    basis_.assign(node.basis.begin(), node.basis.end());
+    node.basis.copyTo(basis_);
     for (Index k = 0; k < size(); ++k) {
         auto& row = rows_[k];
         Needed* const needed = findNeeded(row.cut.get());

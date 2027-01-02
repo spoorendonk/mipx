@@ -693,9 +693,9 @@ BnbNode MipSolver::NodeRun::solvedNode() {
     if (node_scratch.tree_rows != nullptr) {
         node_scratch.tree_rows->store(lp, solved_node);
     } else if (temp_local_rows.empty()) {
-        solved_node.basis = lp.getBasis();
+        solved_node.basis = StoredBasis(lp.getBasis());
     } else {
-        solved_node.basis.clear();
+        solved_node.basis = {};
     }
     solved_node.local_cuts = std::move(node_local_cuts);
     if (s.inherit_bounds_) {
@@ -1263,13 +1263,16 @@ bool MipSolver::NodeRun::solveFirstLp() {
         }
     } else if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
         ++node_stats.warm_starts;
-        lp.setBasis(node.basis);
+        std::vector<BasisStatus> basis;
+        node.basis.copyTo(basis);
+        lp.setBasis(basis);
     } else if ((node_scratch.slack_cuts != nullptr || pool_worker) && !node.basis.empty() &&
                node.basis_rows < lp.numRows()) {
         // The tree only appends global rows, so the basis lacks the last ones:
         // put-back root cuts (#766), or the tree cut pool's rows (#796).
         ++node_stats.warm_starts;
-        auto basis = node.basis;
+        std::vector<BasisStatus> basis;
+        node.basis.copyTo(basis);
         basis.resize(static_cast<std::size_t>(lp.numCols() + lp.numRows()), BasisStatus::Basic);
         lp.setBasis(basis);
     } else {

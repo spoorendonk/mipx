@@ -2603,7 +2603,7 @@ void MipSolver::SolveRun::searchTree() {
     root_node.lp_bound = root_bound;
     root_node.estimate = root_bound;
     if (!use_parallel || s.parallel_root_cuts_ || lp.numRows() == s.problem_.num_rows) {
-        root_node.basis = root_basis;
+        root_node.basis = StoredBasis(root_basis);
         root_node.basis_rows = lp.numRows();
     }  // Else the workers hold no root cuts, and a basis over them fits none.
 

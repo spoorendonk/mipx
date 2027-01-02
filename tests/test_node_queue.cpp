@@ -42,6 +42,20 @@ TEST_CASE("NodeQueue assigns unique ids", "[node_queue]") {
     REQUIRE(a.id != c.id);
 }
 
+TEST_CASE("A stored basis gives back every status", "[node_queue]") {
+    const std::vector all{BasisStatus::Free, BasisStatus::Basic, BasisStatus::AtUpper,
+                          BasisStatus::Fixed, BasisStatus::AtLower};
+    const StoredBasis stored(all);
+    CHECK(stored.size() == all.size());
+    CHECK_FALSE(stored.empty());
+    std::vector<BasisStatus> basis(9, BasisStatus::Basic);
+    stored.copyTo(basis);
+    CHECK(basis == all);
+
+    StoredBasis().copyTo(basis);
+    CHECK(basis.empty());
+}
+
 TEST_CASE("Incumbent path preference preserves the queue proof and node payload", "[node_queue]") {
     NodeQueue queue(NodePolicy::BestFirst);
     BnbNode node;
@@ -50,7 +64,7 @@ TEST_CASE("Incumbent path preference preserves the queue proof and node payload"
     const Int proof_node = queue.push(node);
 
     node.lp_bound = 3.0;
-    node.basis = {BasisStatus::Basic};
+    node.basis = StoredBasis(std::vector{BasisStatus::Basic});
     node.basis_rows = 1;
     node.bound_changes = {{0, 3.0, false}, {0, 3.0, true}, {1, 0.0, true}};
     const Int preferred = queue.push(node);

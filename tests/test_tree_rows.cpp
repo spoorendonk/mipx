@@ -240,7 +240,7 @@ TEST_CASE("Tree rows: every stored basis starts the LP, whatever rows left since
             REQUIRE(model.num_rows == lp.numRows());
             const auto basis = lp.getBasis();
             CHECK(std::ranges::count(basis, BasisStatus::Basic) == lp.numRows());
-            CHECK(std::ranges::equal(next.node.basis, std::span(basis).first(kCols + kRootRows)));
+            CHECK(next.node.basis == StoredBasis(std::span(basis).first(kCols + kRootRows)));
             CHECK(std::ranges::count_if(std::span(basis).subspan(kCols + kRootRows),
                                         [](BasisStatus s) { return s != BasisStatus::Basic; }) ==
                   static_cast<std::ptrdiff_t>(next.node.tree_rows.size()));
