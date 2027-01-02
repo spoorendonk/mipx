@@ -1,3 +1,6 @@
+#include "mipx/bound_conflict.h"
+#include "mipx/bound_reasons.h"
+#include "mipx/domain.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
 #include "mipx/mip_stats.h"
@@ -13,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,16 +95,20 @@ struct FixingCounts {
 };
 
 MipResult solveModel(const LpProblem& lp, bool orbital_fixing, const TreeSettings& settings,
-                     FixingCounts* counts = nullptr) {
+                     FixingCounts* counts = nullptr, bool automatic = false) {
     MipSolver solver;
+    solver.setAutoOrbitalFixing(automatic);
     solver.setVerbose(false);
     solver.setPresolve(settings.presolve);
     solver.setCutsEnabled(settings.presolve);
     solver.setNumThreads(settings.threads);
+    solver.setParallelConflicts(settings.shared_conflicts);
     if (settings.conflict_options) {
         solver.setConflictRestartThreshold(1);
         // A restart needs more open nodes than it keeps: two, not 32.
         solver.setRestartControls(1 << 20, 2);
+    }
+    if (settings.conflict_options || settings.shared_conflicts) {
         solver.setBoundConflictLearningEnabled(true);
         solver.setConflictRayShorteningEnabled(true);
         solver.setConflictLpProofsEnabled(true);
@@ -240,10 +248,110 @@ TEST_CASE("Orbital fixing: symmetric models keep their optimum, by enumeration",
         // Fixing must have run in the trees of every setting, and the conflict
         // setting must have learned from them and restarted.
         CHECK(total.nodes > 0);
-        if (settings.conflict_options) {
+        if (settings.conflict_options || settings.shared_conflicts) {
             CHECK(total.conflicts > 0);
+        }
+        if (settings.conflict_options) {
             CHECK(total.restarts > 0);
         }
+    }
+}
+
+TEST_CASE("Orbital fixing: a conflict that rests on a fixing teaches no bound clause",
+          "[orbital-fixing][conflicts]") {
+    // x0, x1, x2 and z, with x_i + x_j + z >= 1 for each pair. Branching z and
+    // x0 to zero fixes x1 and x2 by symmetry, and the row of those two fails.
+    // The fixing is needed for that: x0 = z = 0 and x1 = x2 = 1 is feasible.
+    constexpr Index z = 3;
+    const LpProblem lp = binaryModel(4, {1.0, 1.0, 1.0, 1.0}, {1.0, 1.0, 1.0}, {kInf, kInf, kInf},
+                                     {{0, 0, 1.0},
+                                      {0, 1, 1.0},
+                                      {0, z, 1.0},
+                                      {1, 0, 1.0},
+                                      {1, 2, 1.0},
+                                      {1, z, 1.0},
+                                      {2, 1, 1.0},
+                                      {2, 2, 1.0},
+                                      {2, z, 1.0}});
+    const std::vector<BranchDecision> path{{z, 0.0, true, 1}, {0, 0.0, true, 2}};
+    const auto prop = propagator(detectSymmetry(lp).generators, 4);
+    const Applied at_node = applyAt(prop, path, 4);
+    REQUIRE(at_node.result.feasible);
+    REQUIRE(at_node.upper == std::vector<Real>{0.0, 0.0, 0.0, 0.0});
+
+    const auto learned = [&](const LpProblem& model, std::span<const BranchDecision> decisions,
+                             std::span<const Index> fixed) {
+        DomainPropagator dp;
+        dp.load(model, true);
+        // As a node hands its bounds over: its path explains what it can.
+        for (const auto& d : decisions) {
+            dp.setBranchBound(d.variable, d.is_upper, d.bound, d.level);
+        }
+        for (const Index j : fixed) {
+            dp.setBound(j, 0.0, 0.0, decisions);
+        }
+        REQUIRE_FALSE(dp.propagate());
+        return analyzeBoundConflict(*dp.boundReasons());
+    };
+    CHECK_FALSE(learned(lp, path, at_node.tightened));
+
+    // Were the same bounds the model's own, the clause would be z >= 1 alone:
+    // wrong for lp, and what the check above guards against.
+    LpProblem fixed_model = lp;
+    fixed_model.col_upper[1] = 0.0;
+    fixed_model.col_upper[2] = 0.0;
+    const auto clause = learned(fixed_model, std::span(path).first(1), {});
+    REQUIRE(clause);
+    REQUIRE(clause->literals.size() == 1);
+    CHECK(clause->literals[0].variable == z);
+}
+
+TEST_CASE("Orbital fixing: off where portfolio arms share conflicts", "[orbital-fixing]") {
+    enum class Fixing { Automatic, Orbital, Orbitopal };
+    // All of the group is orbitopes in the first, none of it in the second.
+    const LpProblem orbitopes = binPacking({5, 4, 3, 2}, 3, 7);
+    const LpProblem general = binPacking({4, 4, 4, 4, 4}, 4, 10);
+    // Two equal columns: one cut by the default handling.
+    const LpProblem equal = binaryModel(2, {1.0, 1.0}, {1.0}, {kInf}, {{0, 0, 1.0}, {0, 1, 1.0}});
+    const auto default_cuts = [&](Int arms) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setNumThreads(2);
+        solver.setPortfolioArms(arms);
+        solver.setParallelConflicts(true);
+        solver.setOrbitalFixing(true);
+        solver.load(equal);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        return solver.getSymmetryStats().cuts_added;
+    };
+    // Where the fixing asked for is not loaded, the default handling stays.
+    CHECK(default_cuts(2) > 0);
+    CHECK(default_cuts(0) == 0);
+    const auto loaded = [&](Fixing fixing, Int arms, bool share) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(2);
+        solver.setPortfolioArms(arms);
+        solver.setParallelConflicts(share);
+        solver.setOrbitalFixing(fixing == Fixing::Orbital);
+        solver.setOrbitopalFixing(fixing == Fixing::Orbitopal);
+        solver.load(fixing == Fixing::Orbitopal ? orbitopes : general);
+        const MipResult result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(result.objective == Catch::Approx(fixing == Fixing::Orbitopal ? 2.0 : 3.0));
+        const auto& stats = solver.getSymmetryStats();
+        return fixing == Fixing::Orbitopal ? stats.orbitopal_fixing_orbitopes
+                                           : stats.orbital_fixing_generators;
+    };
+    for (const Fixing fixing : {Fixing::Automatic, Fixing::Orbital, Fixing::Orbitopal}) {
+        CAPTURE(static_cast<int>(fixing));
+        CHECK(loaded(fixing, 2, true) == 0);
+        // Arms that share none, and one tree that does, keep the fixing.
+        CHECK(loaded(fixing, 2, false) > 0);
+        CHECK(loaded(fixing, 0, true) > 0);
     }
 }
 
@@ -265,4 +373,118 @@ TEST_CASE("Orbital fixing: the tree uses the group and reports it", "[orbital-fi
     CHECK(stats.orbital_fixing_columns >= stats.orbital_fixing_nodes);
     // The legacy handling is off with orbital fixing on.
     CHECK(stats.cuts_added == 0);
+}
+
+TEST_CASE("Orbital fixing: on by itself where no symmetry cut is added", "[orbital-fixing]") {
+    const LpProblem lp = binPacking({4, 4, 4, 4, 4}, 4, 10);
+    const auto solve = [&](const LpProblem& model, auto&& configure) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        configure(solver);
+        solver.load(model);
+        const MipResult result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return std::pair{result, solver.getSymmetryStats()};
+    };
+    const auto [by_default, stats] = solve(lp, [](MipSolver&) {});
+    CHECK(by_default.objective == Catch::Approx(3.0));
+    CHECK(stats.cuts_added == 0);
+    CHECK(stats.orbital_fixing_generators > 0);
+    CHECK(stats.orbital_fixing_nodes > 0);
+
+    // The rule gives the search of the switch.
+    const auto [by_switch, switch_stats] =
+        solve(lp, [](MipSolver& s) { s.setOrbitalFixing(true); });
+    CHECK(by_default.nodes == by_switch.nodes);
+    CHECK(by_default.lp_iterations == by_switch.lp_iterations);
+    CHECK(stats.orbital_fixing_columns == switch_stats.orbital_fixing_columns);
+
+    CHECK(solve(lp, [](MipSolver& s) {
+              s.setAutoOrbitalFixing(false);
+          }).second.orbital_fixing_generators == 0);
+    CHECK(solve(lp, [](MipSolver& s) {
+              s.setSymmetryEnabled(false);
+          }).second.orbital_fixing_generators == 0);
+
+    // Two equal columns beside it: the default cuts on them, so the rule stands down.
+    LpProblem with_cut = lp;
+    for (int k = 0; k < 2; ++k) {
+        with_cut.obj.push_back(1.0);
+        with_cut.col_lower.push_back(0.0);
+        with_cut.col_upper.push_back(1.0);
+        with_cut.col_type.push_back(VarType::Binary);
+        ++with_cut.num_cols;
+    }
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            entries.push_back({i, row.indices[k], row.values[k]});
+        }
+    }
+    entries.push_back({lp.num_rows, lp.num_cols, 1.0});
+    entries.push_back({lp.num_rows, lp.num_cols + 1, 1.0});
+    with_cut.row_lower.push_back(1.0);
+    with_cut.row_upper.push_back(kInf);
+    ++with_cut.num_rows;
+    with_cut.matrix = SparseMatrix(with_cut.num_rows, with_cut.num_cols, std::move(entries));
+    with_cut.col_names.clear();
+    with_cut.row_names.clear();
+    const auto [cut_result, cut_stats] = solve(with_cut, [](MipSolver&) {});
+    CHECK(cut_result.objective == Catch::Approx(4.0));
+    CHECK(cut_stats.cuts_added > 0);
+    CHECK(cut_stats.orbital_fixing_generators == 0);
+}
+
+TEST_CASE("Orbital fixing: the automatic rule leaves models of full orbitopes alone",
+          "[orbital-fixing]") {
+    const LpProblem lp = binPacking({5, 4, 3, 2}, 3, 7);
+    const auto solve = [&](bool automatic) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setAutoOrbitalFixing(automatic);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return std::pair{result, solver.getSymmetryStats()};
+    };
+    const SymmetryDetectionResult found = detectSymmetry(lp);
+    REQUIRE(found.orbitopes.size() == 1);
+    REQUIRE(found.columns_moved == std::ssize(found.orbitopes[0].columns));
+    const auto [off, off_stats] = solve(false);
+    const auto [on, on_stats] = solve(true);
+    CHECK(on_stats.cuts_added == 0);
+    CHECK(on_stats.orbital_fixing_generators == 0);
+    CHECK(on.objective == off.objective);
+    CHECK(on.nodes == off.nodes);
+    CHECK(on.lp_iterations == off.lp_iterations);
+    // The detection is charged to the result, and only there.
+    const double detect = on_stats.detect_work_units - off_stats.detect_work_units;
+    CHECK(detect > 0.0);
+    CHECK(on.work_units - off.work_units == Catch::Approx(detect));
+}
+
+TEST_CASE("Orbital fixing: the automatic rule keeps the optimum, by enumeration",
+          "[orbital-fixing]") {
+    std::int64_t nodes = 0;
+    for (const auto& model : symmetricModels()) {
+        const Real expected = bruteForce(model.lp);
+        for (const auto& settings : treeSettings()) {
+            INFO(model.name << ", " << settings.name);
+            FixingCounts counts;
+            const MipResult result = solveModel(model.lp, false, settings, &counts, true);
+            nodes += counts.nodes;
+            if (std::isinf(expected)) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            REQUIRE(result.status == Status::Optimal);
+            CHECK(result.objective == Catch::Approx(expected));
+        }
+    }
+    CHECK(nodes > 0);
 }

@@ -668,16 +668,28 @@ public:
     /// stabilizer of the node's branching decisions maps onto a column
     /// branched to its lower bound are fixed at their lower bound. It replaces
     /// the symmetry handling of setSymmetryEnabled(), which it turns off.
-    /// Off by default.
+    /// Without effect when portfolio arms share conflicts (setPortfolioArms,
+    /// setParallelConflicts). Off by default.
     void setOrbitalFixing(bool enabled) { orbital_fixing_enabled_ = enabled; }
     [[nodiscard]] bool getOrbitalFixing() const { return orbital_fixing_enabled_; }
+    /// Use orbital fixing (setOrbitalFixing) where the symmetry handling of
+    /// setSymmetryEnabled() adds no symmetry cut to the presolved model and
+    /// detectSymmetry() finds symmetry that is not all full orbitopes. Decided
+    /// once, before the root LP of the tree, and never in a sub-MIP. Without
+    /// effect when setSymmetryEnabled() is off, when orbital or orbitopal
+    /// fixing is on, and when portfolio arms share conflicts, as with
+    /// setOrbitalFixing(). On by default.
+    void setAutoOrbitalFixing(bool enabled) { auto_orbital_fixing_enabled_ = enabled; }
+    [[nodiscard]] bool getAutoOrbitalFixing() const { return auto_orbital_fixing_enabled_; }
     /// Orbitopal fixing in the tree: detectSymmetry() on the presolved model,
     /// and at each node, on each full orbitope it finds, the bounds that keep
     /// the orbitope's matrix columns lexicographically non-increasing on the
     /// rows the node's branching decisions reach, in the order they reach
     /// them. With orbital fixing on too, that handles the generators outside
     /// the orbitopes. It replaces the symmetry handling of
-    /// setSymmetryEnabled(), which it turns off. Off by default.
+    /// setSymmetryEnabled(), which it turns off. Without effect when
+    /// portfolio arms share conflicts, as with setOrbitalFixing(). Off by
+    /// default.
     void setOrbitopalFixing(bool enabled) { orbitopal_fixing_enabled_ = enabled; }
     [[nodiscard]] bool getOrbitopalFixing() const { return orbitopal_fixing_enabled_; }
     /// Fix integer columns of the presolved model by its symmetry before the
@@ -1815,6 +1827,12 @@ private:
         }
         return std::max<Int>(1, std::min(portfolio_arms_, threads));
     }
+    /// Portfolio arms search one tree each and share one conflict pool. A
+    /// node's path conflict under an orbital or orbitopal fixing holds in its
+    /// own tree only: the fixing may keep another solution in another arm's.
+    [[nodiscard]] bool armsShareConflicts() const {
+        return portfolioArmCount(num_threads_) > 1 && parallelConflictsActive();
+    }
     /// Probe threads for task `index` of a batch of `batch_size` nodes on
     /// `threads` threads: the spare threads, shared evenly with the
     /// remainder to the first tasks. A task left with one thread gets 0,
@@ -2600,8 +2618,10 @@ private:
     bool symmetry_detection_report_ = false;
     bool symmetry_fixing_enabled_ = false;
     bool orbital_fixing_enabled_ = false;
-    /// Loaded by solve() when orbital fixing is on and detection finds
-    /// generators; read-only in the tree.
+    // On since #1216, on thin evidence: dev/design-notes.md, "Defaults".
+    bool auto_orbital_fixing_enabled_ = true;
+    /// Loaded by solve() when orbital fixing is on, by its own switch or the
+    /// automatic one, and detection finds generators; read-only in the tree.
     OrbitalFixingPropagator orbital_fixing_;
     std::atomic<std::int64_t> orbital_fixing_nodes_{0};
     std::atomic<std::int64_t> orbital_fixing_columns_{0};
@@ -2615,9 +2635,10 @@ private:
     std::atomic<std::int64_t> orbitopal_fixing_cutoffs_{0};
     /// The column-signature symmetry handling that predates orbital fixing,
     /// on unless orbital or orbitopal fixing replaces it: it and either are
-    /// unsound together.
+    /// unsound together. Where arms share conflicts neither is loaded.
     [[nodiscard]] bool legacySymmetryActive() const {
-        return symmetry_enabled_ && !orbital_fixing_enabled_ && !orbitopal_fixing_enabled_;
+        return symmetry_enabled_ &&
+               (armsShareConflicts() || (!orbital_fixing_enabled_ && !orbitopal_fixing_enabled_));
     }
 
     // Probing infrastructure.

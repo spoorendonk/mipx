@@ -217,9 +217,12 @@ MipResult solveModel(const LpProblem& lp, Handling handling, const TreeSettings&
         solver.setConflictRestartThreshold(1);
         // A restart needs more open nodes than it keeps: two, not 32.
         solver.setRestartControls(1 << 20, 2);
-        solver.setBoundConflictLearningEnabled(true);
         // With it the trees are too small to restart. The other settings have it.
         solver.setNodePropagationLoopEnabled(false);
+    }
+    solver.setParallelConflicts(settings.shared_conflicts);
+    if (settings.conflict_options || settings.shared_conflicts) {
+        solver.setBoundConflictLearningEnabled(true);
         solver.setConflictRayShorteningEnabled(true);
         solver.setConflictLpProofsEnabled(true);
     }

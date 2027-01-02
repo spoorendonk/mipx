@@ -518,6 +518,7 @@ TEST_CASE("Symmetry fixing: solves match the enumerated optimum", "[symmetry-fix
                     solver.setRestartControls(1 << 20, 2);
                     solver.setBoundConflictLearningEnabled(true);
                 }
+                solver.setParallelConflicts(settings.shared_conflicts);
                 solver.setSymmetryEnabled(handling != "none");
                 solver.setOrbitalFixing(handling == "orbital");
                 solver.setOrbitopalFixing(handling == "orbitopal");

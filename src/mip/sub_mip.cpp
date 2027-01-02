@@ -107,6 +107,7 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setBoundConflictLearningEnabled(false);
     sub_solver.setNodeCliquePropagation(false);
     sub_solver.setPreLpPropagationBoundsEnabled(false);  // Measured on whole solves only (#1121).
+    sub_solver.setAutoOrbitalFixing(false);              // Likewise (#1216).
     sub_solver.setCliqueMaxBinaries(2000);
     const bool defaults = settings.defaults_share > 0.0;
     if (defaults) {

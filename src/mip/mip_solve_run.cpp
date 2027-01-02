@@ -71,19 +71,23 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 MipResult MipSolver::SolveRun::run() {
     reset();
     logBanner();
+    const auto charged = [&](MipResult result) {
+        result.work_units += unused_detect_work;
+        return result;
+    };
     for (const auto phase :
          {&SolveRun::presolve, &SolveRun::solveWithoutIntegers, &SolveRun::searchBeforeRoot,
           &SolveRun::solveRootLp, &SolveRun::learnFromRootLp}) {
         if (auto ended = (this->*phase)()) {
-            return std::move(*ended);
+            return charged(std::move(*ended));
         }
     }
     separateRoot();
     if (auto ended = searchAtRoot()) {
-        return std::move(*ended);
+        return charged(std::move(*ended));
     }
     searchTree();
-    return finish();
+    return charged(finish());
 }
 
 void MipSolver::SolveRun::benchPhaseEnd(const char* name, double start) const {
@@ -732,7 +736,7 @@ std::optional<MipResult> MipSolver::SolveRun::presolve() {
     // Orbital (#1052) and orbitopal (#1053) fixing read the group of the
     // model the tree solves. The rows added later are cuts valid for it, so
     // the group stays one of the tree's symmetries.
-    if ((s.orbital_fixing_enabled_ || s.orbitopal_fixing_enabled_) &&
+    if ((s.orbital_fixing_enabled_ || s.orbitopal_fixing_enabled_) && !s.armsShareConflicts() &&
         !working_problem.hasNativeSos() && !presolver.isInfeasible()) {
         SymmetryDetectionResult found = detectSymmetry(working_problem);
         const double detect_work = static_cast<double>(found.work) * kSymmetryWorkUnit;
@@ -800,6 +804,32 @@ std::optional<MipResult> MipSolver::SolveRun::presolve() {
                     "%d symmetry cut%s added).\n",
                     orbits.size(), orbits.size() == 1 ? "" : "s", symmetry_cuts_added,
                     symmetry_cuts_added == 1 ? "" : "s");
+            }
+        }
+        // No cut means that it found no orbit, so it does nothing in the tree
+        // either and orbital fixing takes its place (#1216). Decided here, once
+        // for the tree. Symmetry that is all full orbitopes was not measured.
+        if (s.auto_orbital_fixing_enabled_ && symmetry_cuts_added == 0 && ptr == nullptr &&
+            !s.armsShareConflicts() && !presolver.isInfeasible() && !symmetry_infeasible &&
+            s.integer_bounds_ok_) {
+            const SymmetryDetectionResult found = detectSymmetry(working_problem);
+            const double general_work = static_cast<double>(found.work) * kSymmetryWorkUnit;
+            s.symmetry_stats_.detect_work_units += general_work;
+            Index orbitope_columns = 0;
+            for (const Orbitope& orbitope : found.orbitopes) {
+                orbitope_columns += static_cast<Index>(orbitope.columns.size());
+            }
+            if (!found.skipped && found.columns_moved > orbitope_columns) {
+                s.orbital_fixing_.load(found.generators, working_problem.col_lower,
+                                       working_problem.col_upper, working_problem.col_type);
+                s.symmetry_stats_.orbital_fixing_generators = s.orbital_fixing_.numGenerators();
+            }
+            // Budgets read the work so far, and without a fixing the search
+            // must be the one without the rule.
+            (s.orbital_fixing_.empty() ? unused_detect_work : symmetry_pre_work) += general_work;
+            if (s.verbose_ && !s.orbital_fixing_.empty()) {
+                s.log_.log("Orbital fixing: %d generators on the presolved model.\n",
+                           s.orbital_fixing_.numGenerators());
             }
         }
     } else {

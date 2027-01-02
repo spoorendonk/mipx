@@ -75,6 +75,8 @@ struct MipSolver::SolveRun {
     bool propagate_native_sos2{};
     bool did_presolve = false;
     double symmetry_pre_work = 0.0;
+    /// Of a detection that led to no fixing: only the result counts it.
+    double unused_detect_work = 0.0;
     double restart_cut_work = 0.0;
     Index symmetry_cuts_added = 0;
     // The solver's problem_ is not the loaded model, which original_problem holds.

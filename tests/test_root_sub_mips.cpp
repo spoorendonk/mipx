@@ -825,6 +825,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
         CHECK_FALSE(sub.getObjectiveIntegralityEnabled());
         CHECK_FALSE(sub.getPreRootLocalMipEnabled());
         CHECK_FALSE(sub.getPreRootSetSearchEnabled());
+        CHECK_FALSE(sub.getAutoOrbitalFixing());
         return sub.getRootPresolveOptions();
     };
     PresolveOptions expected = PresolveOptions::mip();

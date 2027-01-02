@@ -355,7 +355,7 @@ The other three terms are formed like the first, $\varphi$ of the product of the
 - Branching follows [reliability branching](https://doi.org/10.1016/j.orl.2004.04.002): a column is reliable after 4 observations on each side, fewer once probing has used much of its LP iteration budget. At the root, the whole shortlist is probed.
 - Four parts of the tree search were tuned together and are on together: cuts at nodes (`--node-cuts`, `--node-tableau-cuts`), probing until the best column is reliable, cliques propagated before the node LP, and conflicts learned from propagation reasons. They pay on models with a large tree. A small model that is solved in seconds may take longer with them; each can be turned off by its own option.
 - If all objective values lie on a grid, a node is pruned unless it can reach the next grid point below the incumbent.
-- If root fixings settle at least 2.5% of the integer columns, and there is an incumbent, presolve and the root run again, one time in a solve. Symmetric columns are found after presolve and handled by added rows and by bounds at each node.
+- If root fixings settle at least 2.5% of the integer columns, and there is an incumbent, presolve and the root run again, one time in a solve. Symmetric columns are found after presolve and handled by added rows and by bounds at each node. Where that adds no row and there is symmetry beyond full orbitopes (sets of columns that can be swapped whole), each node instead fixes the columns that the symmetry maps onto a column branched to its lower bound.
 
 | Name | Default | Options |
 |---|---|---|
@@ -366,6 +366,7 @@ The other three terms are formed like the first, $\varphi$ of the product of the
 | `--probe-until-best-reliable` | on | on, off; off probes only if no column is reliable |
 | `--root-restart` | on | on, off |
 | `--no-symmetry` | symmetry on | flag |
+| `--auto-orbital-fixing` | on | on, off; acts only where the rule above holds |
 | `--objective-integrality` | on | on, off |
 | `--gap-tol` | 1e-4 | relative gap |
 | `--node-limit` | 10000000 | number of nodes |

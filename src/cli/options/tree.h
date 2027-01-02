@@ -171,16 +171,26 @@ struct TreeOptions : OptionGroup {
          "Detect general symmetry on the presolved model and use it in the tree: at each node, "
          "fix the columns that symmetry maps onto a column branched to its lower bound. When "
          "on, it replaces the symmetry handling that --no-symmetry turns off, and runs with or "
-         "without --no-symmetry"},
+         "without --no-symmetry. No effect with both --portfolio-arms and --parallel-conflicts"},
         &MipSolver::getOrbitalFixing,
         &MipSolver::setOrbitalFixing};
+    Option<bool> auto_orbital_fixing{
+        *this,
+        {"--[no-]auto-orbital-fixing",
+         "Use orbital fixing where the symmetry handling that --no-symmetry turns off has added "
+         "no symmetry cut by the start of the root LP, and general symmetry beyond full "
+         "orbitopes is found. Decided once, before the tree starts, and never in a sub-MIP. No "
+         "effect with --no-symmetry, or with both --portfolio-arms and --parallel-conflicts"},
+        &MipSolver::getAutoOrbitalFixing,
+        &MipSolver::setAutoOrbitalFixing};
     Option<bool> orbitopal_fixing{
         *this,
         {"--[no-]orbitopal-fixing",
          "Detect full orbitopes on the presolved model and use them in the tree: at each node, "
          "fix what keeps each orbitope's columns sorted on the rows branched on. With "
          "--orbital-fixing, that handles the rest of the symmetry. Like it, it replaces the "
-         "symmetry handling that --no-symmetry turns off"},
+         "symmetry handling that --no-symmetry turns off, and has no effect with both "
+         "--portfolio-arms and --parallel-conflicts"},
         &MipSolver::getOrbitopalFixing,
         &MipSolver::setOrbitopalFixing};
     Option<bool> symmetry_fixing{

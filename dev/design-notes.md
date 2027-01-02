@@ -201,6 +201,17 @@ turn on.
   12.18 against 12.45 %, a difference that rests on three models and is smaller
   than the one between main's own two copies. gsvm2rl3 takes 1.4 times as long on
   both of its copies, with 24 % of its work in these sub-MIPs.
+- **Orbital fixing is on where the default symmetry handling adds no cut** and
+  there is symmetry beyond full orbitopes (#1216, `--auto-orbital-fixing`): 7
+  models, mean ratio 0.891, 0.961 without the largest gain. It is decided once,
+  before the tree starts. The default adds a cut for every orbit it finds, so the
+  two never act together. Models whose symmetry is all full orbitopes were not
+  measured and keep the default. Sub-MIPs were measured without the rule, so
+  `loadSubMip()` turns it off.
+- **No orbital or orbitopal fixing where portfolio arms share conflicts** (#1216,
+  `armsShareConflicts()`). A conflict under a fixing falls back to the clause over
+  the node's whole path, which holds in that tree only: each arm has its own, and
+  its fixings may keep another of the equal solutions.
 - **The tree's sub-MIPs have an LP allowance of their own** (#1199,
   `--submip-rins-own-allowance`), where HiGHS has one account for them and the
   root's. It acts at one thread only, as these sub-MIPs do. On 45 pool models,
@@ -215,8 +226,8 @@ turn on.
   `--submip-defaults-share 0.01`), all but the tableau cuts, #1108's four, a
   clique table above 2000 binaries, the root restart, the cut LPs' cost
   perturbations, the aggregator's long pass (#1119), the dominated columns
-  on covering models (#1137) and the sub-MIPs on columns linked by rows (#1178),
-  which the tree itself leaves out in a sub-MIP. It passed #909's rule at one thread, on the panel and on 27
+  on covering models (#1137), orbital fixing (#1216) and the sub-MIPs on columns
+  linked by rows (#1178), which the tree itself leaves out in a sub-MIP. It passed #909's rule at one thread, on the panel and on 27
   held-out models, but no gain in the gap is shown: without one of the 81
   held-out copies (supportcase7-p2) and the two on which an arm was killed past
   the time limit, the mean gap is 54.79 against main's 54.45 %, and by copy 11

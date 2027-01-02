@@ -213,13 +213,14 @@ inline bool fixesGeneralIntegers(const std::string& name) {
     return name.starts_with("integer cover of two 5-cycles");
 }
 
-/// A way to run the tree: presolve and cuts on or off, threads, and the
-/// conflict options that read node bounds.
+/// A way to run the tree: presolve and cuts on or off, threads, the conflict
+/// options that read node bounds, and conflicts shared between the threads.
 struct TreeSettings {
     std::string name;
     bool presolve = false;
     Int threads = 1;
     bool conflict_options = false;
+    bool shared_conflicts = false;
 };
 
 inline std::vector<TreeSettings> treeSettings() {
@@ -228,6 +229,8 @@ inline std::vector<TreeSettings> treeSettings() {
         {"presolve and cuts on", true, 1, false},
         {"conflict restarts, bound learning, ray shortening, LP proofs", false, 1, true},
         {"two threads", false, 2, false},
+        {"two threads, shared conflicts, bound learning, ray shortening, LP proofs", false, 2,
+         false, true},
     };
 }
 
