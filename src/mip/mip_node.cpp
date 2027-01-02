@@ -347,7 +347,7 @@ LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratc
 }
 
 void MipSolver::recordNodeDroppedWithoutVerdict(const BnbNode& node, Real objective, Status status,
-                                                NodeScratch& scratch) {
+                                                NodeDropPlace place, NodeScratch& scratch) {
     // A worker's LP may lack rows behind the inherited bound, which a gap test
     // counted and which holds for the subtree, as for published children (#827).
     const Real bound = std::max(objective, node.lp_bound);
@@ -359,6 +359,15 @@ void MipSolver::recordNodeDroppedWithoutVerdict(const BnbNode& node, Real object
         ++lp_stats_.nodes_dropped_no_verdict;
     }
     lp_stats_.dropped_node_bound = std::min(lp_stats_.dropped_node_bound, bound);
+    auto& drops = lp_stats_.node_drops;
+    const auto seen = std::ranges::find_if(drops, [&](const NodeDropCount& drop) {
+        return drop.place == place && drop.status == status;
+    });
+    if (seen != drops.end()) {
+        ++seen->nodes;
+    } else {
+        drops.push_back({place, status, 1});
+    }
 }
 
 bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent_snapshot,

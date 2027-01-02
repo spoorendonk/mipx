@@ -681,6 +681,32 @@ TEST_CASE("DualSimplex: trivial LP (min x+y s.t. x+y>=1)", "[dual_simplex]") {
     CHECK_THAT(primals[0] + primals[1], WithinAbs(1.0, 1e-6));
 }
 
+TEST_CASE("DualSimplex: an optimum with an objective that is no number is an Error (#1207)",
+          "[dual_simplex]") {
+    // Two more columns, fixed at 1e308, whose costs take the objective to
+    // infinity, or to infinity less infinity.
+    const Real other_cost = GENERATE(0.0, -10.0);
+    CAPTURE(other_cost);
+    auto lp = buildTrivialLP();
+    lp.num_cols = 4;
+    lp.obj = {1.0, 1.0, 10.0, other_cost};
+    lp.col_lower = {0.0, 0.0, 1e308, 1e308};
+    lp.col_upper = {kInf, kInf, 1e308, 1e308};
+    lp.col_type.assign(4, VarType::Continuous);
+    lp.col_names = {"x", "y", "p", "q"};
+    lp.matrix = SparseMatrix(1, 4, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 1.0}});
+
+    DualSimplexSolver solver;
+    solver.load(lp);
+    CHECK(solver.solve().status == Status::Error);
+    // The same solver gives a verdict again once the bounds are in range.
+    solver.setColBounds(2, 1.0, 1.0);
+    solver.setColBounds(3, 0.0, 0.0);
+    const LpResult result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(11.0, 1e-6));
+}
+
 // ---------------------------------------------------------------------------
 // Test 2: Simple bounded LP
 // ---------------------------------------------------------------------------

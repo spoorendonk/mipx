@@ -2761,6 +2761,7 @@ MipResult MipSolver::SolveRun::finish() {
                             incumbent),
             s.log_obj_sign_);
         s.log_.log("%s", line.c_str());
+        s.log_.log("%s", nodeDropReasonsLine(s.lp_stats_.node_drops).c_str());
     }
     // An open queue means a limit stopped the tree, or its gap test, which
     // can leave out dropped nodes: with some dropped, the gap may still be open

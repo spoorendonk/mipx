@@ -1439,6 +1439,12 @@ LpResult DualSimplexSolver::solve() {
     if (res.status == Status::Infeasible && !dualRayMeetsContract()) {
         return withdrawVerdict(res, Status::Error);
     }
+    // Nor is an Optimal whose objective overflowed or is NaN: every pruning
+    // test against it is false, and B&B would branch on a point at infinity.
+    // Column bounds past 1e306 gave such optima (#1207).
+    if (res.status == Status::Optimal && !std::isfinite(res.objective)) {
+        return withdrawVerdict(res, Status::Error);
+    }
     optimal_basis_current_ = res.status == Status::Optimal && has_basis_;
     return res;
 }

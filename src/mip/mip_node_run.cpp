@@ -1390,7 +1390,8 @@ bool MipSolver::NodeRun::solveFirstLp() {
     if (node_result.status != Status::Optimal) {
         // No verdict even cold, or the deadline stopped it: the subtree may
         // hold the optimum, so the search is not complete without it (#283).
-        s.recordNodeDroppedWithoutVerdict(node, node.lp_bound, node_result.status, node_scratch);
+        s.recordNodeDroppedWithoutVerdict(node, node.lp_bound, node_result.status,
+                                          NodeDropPlace::NodeLp, node_scratch);
         return false;
     }
 
@@ -1649,7 +1650,8 @@ bool MipSolver::NodeRun::presolveInTree() {
                 // The node's LP optimum before the tightening still
                 // bounds its subtree (#283).
                 flushTreePresolveStats();
-                s.recordNodeDroppedWithoutVerdict(node, prev_obj, refresh.status, node_scratch);
+                s.recordNodeDroppedWithoutVerdict(node, prev_obj, refresh.status,
+                                                  NodeDropPlace::TreePresolveLp, node_scratch);
                 return false;
             }
             node_obj_out = refresh.objective;
@@ -2152,6 +2154,7 @@ bool MipSolver::NodeRun::separateCuts() {
                                                                  node_work_out);
                         if (restored.status != Status::Optimal) {
                             s.recordNodeDroppedWithoutVerdict(node, prev_obj, restored.status,
+                                                              NodeDropPlace::CutBackOutLp,
                                                               node_scratch);
                             tree_cut_stats.tree_nodes_with_cuts += tree_cut_ran;
                             return false;
@@ -2225,8 +2228,8 @@ bool MipSolver::NodeRun::settleIntegralPoint(bool normalized) {
             if (normalized) {
                 const Real obj = heuristic_detail::computeObjective(s.problem_, node_primals_out);
                 if (node_obj_out < s.pruneBound(obj)) {
-                    s.recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Error,
-                                                      node_scratch);
+                    s.recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Optimal,
+                                                      NodeDropPlace::PointAboveBound, node_scratch);
                 }
                 node_obj_out = obj;
             }
@@ -2258,7 +2261,8 @@ bool MipSolver::NodeRun::settleIntegralPoint(bool normalized) {
         if (repaired.has_value()) {
             node_scratch.subtree_proof_qualified = false;
             if (s.problem_.hasNativeSos() && node_obj_out < s.pruneBound(repaired->objective)) {
-                s.recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Error, node_scratch);
+                s.recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Optimal,
+                                                  NodeDropPlace::PointAboveBound, node_scratch);
             }
             node_primals_out = std::move(repaired->values);
             node_obj_out = repaired->objective;
@@ -2276,11 +2280,9 @@ bool MipSolver::NodeRun::settleIntegralPoint(bool normalized) {
         }
         if (branch_var < 0) {
             node_scratch.subtree_proof_qualified = false;
-            if (completion_status == Status::TimeLimit) {
+            if (completion_status == Status::TimeLimit || s.problem_.hasNativeSos()) {
                 s.recordNodeDroppedWithoutVerdict(node, node_obj_out, completion_status,
-                                                  node_scratch);
-            } else if (s.problem_.hasNativeSos()) {
-                s.recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Error, node_scratch);
+                                                  NodeDropPlace::IntegralPoint, node_scratch);
             }
             return false;
         }

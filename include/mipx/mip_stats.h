@@ -23,6 +23,24 @@ struct Sos2PropagationStats {
     Int prunes = 0;
 };
 
+/// The solve whose missing verdict left a node unexplored.
+enum class NodeDropPlace {
+    NodeLp,          ///< The node's first LP, with its slack cuts.
+    TreePresolveLp,  ///< The LP after tree presolve tightened the node.
+    CutBackOutLp,    ///< The LP after a round of tree cuts was taken out again.
+    IntegralPoint,   ///< The completion of an integral point.
+    /// None failed: the node gave a solution worse than its bound, and was not split further.
+    PointAboveBound,
+};
+
+/// Nodes left unexplored at one place on one status. Optimal is an LP that
+/// was solved and still gave no acceptable solution.
+struct NodeDropCount {
+    NodeDropPlace place = NodeDropPlace::NodeLp;
+    Status status = Status::Error;
+    Int nodes = 0;
+};
+
 struct MipLpStats {
     RootLpPolicy root_policy = RootLpPolicy::DualDefault;
     double root_lp_seconds = 0.0;
@@ -92,6 +110,9 @@ struct MipLpStats {
     /// dropped. The search counts as complete only while this is not below
     /// the incumbent.
     Real dropped_node_bound = kInf;
+    /// The nodes of both counts by the solve that gave no verdict and its
+    /// status, in the order first seen.
+    std::vector<NodeDropCount> node_drops;
     Int pre_lp_propagation_calls = 0;
     Int pre_lp_propagation_pruned = 0;
     Int pre_lp_propagation_fixings = 0;

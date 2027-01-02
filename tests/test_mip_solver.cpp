@@ -2042,6 +2042,54 @@ TEST_CASE("MipSolver: the log line on dropped nodes ends on the search's bound",
     }
 }
 
+TEST_CASE("MipSolver: the log says which solve dropped the nodes", "[mip][issue1207]") {
+    SECTION("each place and status has its count") {
+        const std::vector<NodeDropCount> drops{
+            {NodeDropPlace::NodeLp, Status::Error, 3},
+            {NodeDropPlace::NodeLp, Status::TimeLimit, 1},
+            {NodeDropPlace::TreePresolveLp, Status::IterLimit, 2},
+            {NodeDropPlace::CutBackOutLp, Status::Unbounded, 1},
+            {NodeDropPlace::CutBackOutLp, Status::Infeasible, 1},
+            {NodeDropPlace::IntegralPoint, Status::Optimal, 1},
+            {NodeDropPlace::PointAboveBound, Status::Optimal, 4},
+        };
+        CHECK(nodeDropReasonsLine(drops) ==
+              "Dropped nodes: 3 at the node LP (error), 1 at the node LP (time limit), "
+              "2 at the LP after tree presolve (iteration limit), "
+              "1 at the LP after backing out tree cuts (unbounded), "
+              "1 at the LP after backing out tree cuts (infeasible), "
+              "1 at the completion of an integral point (no acceptable solution), "
+              "4 at a solution worse than the node's bound\n");
+    }
+    SECTION("a solve logs them, and they add up to its counts") {
+        const Int threads = GENERATE(1, 2);
+        CAPTURE(threads);
+        MipSolver solver;
+        solver.setVerbose(true);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(threads);
+        // It prunes the children before their LPs, so none is dropped (#233).
+        solver.setObjectivePropagationEnabled(false);
+        solver.setNodeLpIterationLimit(0);
+        solver.load(buildBranchingMip());
+        const std::string log = mipx::test::loggedBy([&] { solver.solve(); });
+
+        INFO(log);
+        const auto& stats = solver.getLpStats();
+        REQUIRE(stats.nodes_dropped_no_verdict > 0);
+        Int dropped = 0;
+        for (const NodeDropCount& drop : stats.node_drops) {
+            CHECK(drop.place == NodeDropPlace::NodeLp);
+            CHECK(drop.status == Status::IterLimit);
+            dropped += drop.nodes;
+        }
+        CHECK(dropped == stats.nodes_dropped_no_verdict + stats.nodes_dropped_time_limit);
+        CHECK(log.find("Dropped nodes: " + std::to_string(dropped) +
+                       " at the node LP (iteration limit)") != std::string::npos);
+    }
+}
+
 TEST_CASE("MipSolver: root heuristics provide incumbent before branching", "[mip]") {
     auto lp = buildRootRoundingMip();
 

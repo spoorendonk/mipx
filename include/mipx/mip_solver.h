@@ -59,6 +59,7 @@ struct MipSolverRootBarrierAccess;
 // The statistics are in mipx/mip_stats.h: include it to read them.
 struct PdlpOptions;
 struct Sos2PropagationStats;
+enum class NodeDropPlace;
 struct MipLpStats;
 struct SerialBranchEvent;
 struct MipCutStats;
@@ -1729,10 +1730,11 @@ private:
     /// Record a node left unexplored for want of an LP verdict, with the
     /// higher of `objective`, a valid lower bound for its subtree, and the
     /// bound it inherited (#283); `status` is the LP's, and TimeLimit counts
-    /// it as stopped by the limit (#351). The node's worker's scratch keeps
-    /// its own lowest such bound too (#800).
+    /// it as stopped by the limit (#351). `place` is the solve it is from, for
+    /// the log (#1207). The node's worker's scratch keeps its own lowest such
+    /// bound too (#800).
     void recordNodeDroppedWithoutVerdict(const BnbNode& node, Real objective, Status status,
-                                         NodeScratch& scratch);
+                                         NodeDropPlace place, NodeScratch& scratch);
     /// Age the pool and decay the scores as `steps` serial nodes would.
     void ageConflictPool(Int steps = 1);
     // Every conflict helper below that takes `deferred` leaves the pool, the
