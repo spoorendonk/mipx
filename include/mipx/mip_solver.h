@@ -54,6 +54,7 @@ struct MipSolverCutoffProbingAccess;
 struct MipSolverConflictAccess;
 struct MipSolverRootPdlpAccess;
 struct MipSolverRootBarrierAccess;
+struct MipSolverRootCutTimeoutAccess;
 }  // namespace test
 
 // The statistics are in mipx/mip_stats.h: include it to read them.
@@ -1419,6 +1420,7 @@ private:
     friend struct test::MipSolverConflictAccess;
     friend struct test::MipSolverRootPdlpAccess;
     friend struct test::MipSolverRootBarrierAccess;
+    friend struct test::MipSolverRootCutTimeoutAccess;
 
     void refreshTreePresolveProfile();
     [[nodiscard]] MipTreePresolveStats treePresolveStatsSnapshot() const;
@@ -1535,11 +1537,22 @@ private:
     struct SolveRun;
     MipResult solveMinimizationOnce(bool allow_subtree_history = true);
 
-    /// Run cutting plane rounds at the root node.
-    bool runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
-                          LpProblem* certificate_problem, Real cutoff, Real& incumbent,
-                          std::vector<Real>& best_solution, SolutionPool& solution_pool,
-                          SlackCutPool& slack_cuts, std::span<const SparseRow> restart_cuts);
+    /// A root LP's optimum: its point and that point's objective.
+    struct CutRoot {
+        Real objective = 0.0;
+        std::vector<Real> primals;
+    };
+
+    /// Run cutting plane rounds at the root node. Returns the root's new
+    /// optimum, or nothing when the one from before the cuts stands. `lp` holds
+    /// that optimum's basis, and is Optimal itself unless the time ran out in a
+    /// round: the optimum is then the one from before that round.
+    std::optional<CutRoot> runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters,
+                                            double& total_work, LpProblem* certificate_problem,
+                                            Real cutoff, Real& incumbent,
+                                            std::vector<Real>& best_solution,
+                                            SolutionPool& solution_pool, SlackCutPool& slack_cuts,
+                                            std::span<const SparseRow> restart_cuts);
 
     /// The log lines that close the root's cut loop.
     void logRootCutFamilies(const CutSeparationStats& total_family_stats,
@@ -2353,6 +2366,11 @@ private:
     // ne_max_bytes and augmented_max_bytes of the barrier that solves the root
     // LP; a test makes that barrier fail with it (#1184).
     std::size_t root_barrier_max_bytes_ = 0;
+    // A test's: the time runs out just before the LP re-solve of this root cut
+    // round, counted from 0, or of the cuts a restart carries over, for
+    // kCarriedCutsRound (#1212).
+    static constexpr Int kCarriedCutsRound = -2;
+    Int root_cut_timeout_round_ = -1;
     // PdlpOptions' defaults; test_cli_options.cpp compares them.
     Int pdlp_gpu_min_rows_ = 512;
     Int pdlp_gpu_min_nnz_ = 10000;

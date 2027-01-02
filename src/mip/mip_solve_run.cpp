@@ -2045,18 +2045,18 @@ void MipSolver::SolveRun::separateRoot() {
                 }
             }
             const auto t0 = SolveClock::now();
-            const bool root_lp_changed = s.runCuttingPlanes(
+            auto cut_root = s.runCuttingPlanes(
                 lp, total_lp_iters, total_work, root_certificate_problem_ptr, cutoff, incumbent,
                 best_solution, solution_pool, slack_cuts, restart_cuts);
             restart_cuts.clear();
             s.lp_stats_.root_cut_lp_seconds =
                 std::chrono::duration<double>(SolveClock::now() - t0).count();
             // A failed round is backed out (to the LP the cuts started
-            // from, if need be), so a non-Optimal LP here holds no cuts and
-            // the root solution from before them stands.
-            if (root_lp_changed && lp.getStatus() == Status::Optimal) {
-                root_bound = lp.getObjective();
-                root_primals = lp.getPrimalValues();
+            // from, if need be). Without a new optimum the root solution from
+            // before the cuts stands.
+            if (cut_root) {
+                root_bound = cut_root->objective;
+                root_primals = std::move(cut_root->primals);
                 root_basis = lp.getBasis();
             }
         }
@@ -2134,9 +2134,9 @@ void MipSolver::SolveRun::separateRoot() {
                     break;
                 }
 
-                // Unlimited, as the cut back-outs: a warm re-solve, usually
-                // of no iterations, and a stopped one would leave `lp`
-                // non-optimal for the root basis and branching (#240).
+                // Unlimited: a warm re-solve, usually of no iterations, and a
+                // stopped one would leave `lp` non-optimal for the root basis
+                // and branching (#240).
                 auto refine_result = lp.solve();
                 ++s.exact_refinement_stats_.resolve_calls;
                 s.exact_refinement_stats_.resolve_iterations += refine_result.iterations;

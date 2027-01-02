@@ -5,6 +5,7 @@
 #include "mipx/mip_stats.h"
 #include "mipx/presolve.h"
 #include "portable_random.h"
+#include "root_cut_timeout.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -527,6 +528,50 @@ TEST_CASE("Root restart: the first root's cuts carry over", "[rootrestart]") {
     }
     CHECK(offered > 0);
     CHECK(carried > 0);
+}
+
+// #1212: the time runs out in the LP re-solve after the carried cuts. The bound
+// is then the one the restarted root had before them.
+TEST_CASE("Root restart: a time limit in the carried cuts' solve keeps the bound before it",
+          "[rootrestart][time_limit]") {
+    std::mt19937 rng(958);
+    Int stopped = 0;
+    for (Int k = 0; k < 400; ++k) {
+        LpProblem lp = k % 2 == 0 ? mixedModel(rng, 4 + k % 5) : randomModel(rng, 6 + k % 6);
+        CAPTURE(k);
+        MipResult results[2];
+        std::optional<Real> bounds[2];
+        Int timed_out = 0;
+        for (const bool stop : {false, true}) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(1);
+            solver.setGapTolerance(0.0);
+            solver.setRootRestart(true);
+            solver.setEarlyRootRestart(k % 4 == 0);
+            solver.setConflictBenchStats(true);
+            if (stop) {
+                test::MipSolverRootCutTimeoutAccess::atCarriedCuts(solver);
+            } else {
+                solver.setRestartCuts(false);
+            }
+            solver.load(lp);
+            results[stop] = solver.solve();
+            bounds[stop] = solver.getConflictStats().root_bound_before_tree;
+            timed_out = solver.getCutStats().root_back_outs_timed_out;
+        }
+        if (timed_out == 0) {
+            continue;
+        }
+        ++stopped;
+        REQUIRE(results[0].status == Status::Optimal);
+        const Real sign = lp.sense == Sense::Maximize ? -1.0 : 1.0;
+        CHECK(sign * results[1].best_bound <= sign * results[0].objective + kObjTol);
+        REQUIRE(bounds[0].has_value());
+        REQUIRE(bounds[1].has_value());
+        CHECK_THAT(*bounds[1], WithinAbs(*bounds[0], kObjTol));
+    }
+    CHECK(stopped > 0);
 }
 
 TEST_CASE("Early root restart: answers below a cutoff match enumeration", "[rootrestart]") {

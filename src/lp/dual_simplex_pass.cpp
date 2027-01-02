@@ -2468,8 +2468,7 @@ void DualSimplexSolver::Pass::startLoop() {
 
     // Log header.
     if (s.verbose_) {
-        std::printf("%-7s  %9s  %20s  %11s  %9s\n", "Method", "Iteration", "Objective",
-                    "Primal.NInf", "Time");
+        logHeader();
     }
     if (s.objective_cutoff_ && !s.box_phase1_pass_) {
         const Real above_offset = *s.objective_cutoff_ - s.obj_offset_;
@@ -2726,31 +2725,49 @@ DualSimplexSolver::Pass::Flow DualSimplexSolver::Pass::beginIteration() {
     return Flow::Go;
 }
 
+void DualSimplexSolver::Pass::logHeader() const {
+    std::printf("%-7s  %9s  %20s  %11s  %9s\n", "Method", "Iteration", "Objective", "Primal.NInf",
+                "Time");
+}
+
+// One line: the objective, the number of infeasible rows and the time.
+void DualSimplexSolver::Pass::logProgress() const {
+    Real obj_val = 0.0;
+    for (Index k = 0; k < s.numVars(); ++k) {
+        obj_val += s.varCost(k) * s.primal_[k];
+    }
+    Int pinf_count = 0;
+    for (Index i = 0; i < s.num_rows_; ++i) {
+        const Index k = s.basis_[i];
+        const Real xk = s.primal_[k];
+        if (xk < s.varLower(k) - kPrimalTol || xk > s.varUpper(k) + kPrimalTol) {
+            ++pinf_count;
+        }
+    }
+    const double elapsed =
+        std::chrono::duration<double>(SolveClock::now() - s.solve_start_).count();
+    std::printf("%-7s  %9d  %20.10e  %11d  %7.2fs\n", "Dual", s.iterations_, obj_val, pinf_count,
+                elapsed);
+}
+
 // Logs, and reads which perturbations this iteration prices with.
 void DualSimplexSolver::Pass::samplePerturbations() {
     // Log every kLogFrequency iterations.
-    if (s.verbose_ && s.iterations_ % kLogFrequency == 0) {
-        // Compute current objective.
-        Real obj_val = 0.0;
-        for (Index k = 0; k < s.numVars(); ++k) {
-            obj_val += s.varCost(k) * s.primal_[k];
-        }
-
-        // Count primal infeasibilities (number of infeasible rows).
-        Int pinf_count = 0;
-        for (Index i = 0; i < s.num_rows_; ++i) {
-            Index k = s.basis_[i];
-            Real xk = s.primal_[k];
-            Real lb = s.varLower(k);
-            Real ub = s.varUpper(k);
-            if (xk < lb - kPrimalTol || xk > ub + kPrimalTol) {
-                ++pinf_count;
+    if (s.iterations_ % kLogFrequency == 0) {
+        if (s.verbose_) {
+            logProgress();
+        } else if (s.quiet_log_interval_ > 0.0) {
+            const double elapsed =
+                std::chrono::duration<double>(SolveClock::now() - s.solve_start_).count();
+            if (elapsed - last_quiet_log >= s.quiet_log_interval_) {
+                if (last_quiet_log == 0.0) {
+                    logHeader();
+                }
+                last_quiet_log = elapsed;
+                logProgress();
+                std::fflush(stdout);  // shown while the solve runs, and before the caller's log
             }
         }
-        double solve_elapsed =
-            std::chrono::duration<double>(SolveClock::now() - s.solve_start_).count();
-        std::printf("%-7s  %9d  %20.10e  %11d  %7.2fs\n", "Dual", s.iterations_, obj_val,
-                    pinf_count, solve_elapsed);
     }
 
     use_dual_perturbation = s.options_.enable_dual_perturbation &&
@@ -5657,24 +5674,7 @@ LpResult DualSimplexSolver::Pass::finish() {
 
     // Final iteration log (only if it wouldn't duplicate a periodic line).
     if (s.verbose_ && (s.iterations_ % kLogFrequency) != 0) {
-        Real obj_val = 0.0;
-        for (Index k = 0; k < s.numVars(); ++k) {
-            obj_val += s.varCost(k) * s.primal_[k];
-        }
-        Int pinf_count = 0;
-        for (Index i = 0; i < s.num_rows_; ++i) {
-            Index k = s.basis_[i];
-            Real xk = s.primal_[k];
-            Real lb = s.varLower(k);
-            Real ub = s.varUpper(k);
-            if (xk < lb - kPrimalTol || xk > ub + kPrimalTol) {
-                ++pinf_count;
-            }
-        }
-        double solve_elapsed =
-            std::chrono::duration<double>(SolveClock::now() - s.solve_start_).count();
-        std::printf("%-7s  %9d  %20.10e  %11d  %7.2fs\n", "Dual", s.iterations_, obj_val,
-                    pinf_count, solve_elapsed);
+        logProgress();
     }
 
     // Note: primals are kept in internal (scaled) coordinates.

@@ -346,6 +346,25 @@ TEST_CASE("Root cutoff feedback: a failed re-solve preserves the prior domain an
 
     lp.setIterationLimit(normal_limit);
     const std::array staged{RootCutBound{0, 1.0, 3.0}};
+    {
+        // With no time left the round still comes out whole (#1212).
+        auto stopped = lp;
+        auto stopped_model = model;
+        auto options = stopped.getOptions();
+        options.max_solve_seconds = 0.0;
+        stopped.setOptions(options);
+        CHECK(backOutRootCutRound(stopped, 1, prior_basis, &stopped_model, staged).status ==
+              Status::TimeLimit);
+        CHECK(stopped.getStatus() == Status::TimeLimit);
+        CHECK(stopped.numRows() == 1);
+        CHECK(stopped_model.num_rows == 1);
+        CHECK(stopped_model.row_lower == std::vector<Real>{0.5});
+        CHECK(stopped.getBasis() == prior_basis);
+        Real lower, upper;
+        stopped.getColBounds(0, lower, upper);
+        CHECK(lower == 0.0);
+        CHECK(upper == 3.0);
+    }
     REQUIRE(backOutRootCutRound(lp, 1, prior_basis, &model, staged).status == Status::Optimal);
     CHECK(lp.numRows() == 1);
     CHECK(model.num_rows == 1);

@@ -78,6 +78,20 @@ Real averageOrthogonality(const std::vector<const Cut*>& cuts) {
     return std::clamp<Real>(1.0 - avg_sim, 0.0, 1.0);
 }
 
+/// An LP solve of the root cuts that runs long shows its progress in the log.
+class ScopedQuietLog {
+public:
+    ScopedQuietLog(DualSimplexSolver& lp, bool enabled) : lp_(lp) {
+        lp_.setQuietLogInterval(enabled ? 10.0 : 0.0);
+    }
+    ~ScopedQuietLog() { lp_.setQuietLogInterval(0.0); }
+    ScopedQuietLog(const ScopedQuietLog&) = delete;
+    ScopedQuietLog& operator=(const ScopedQuietLog&) = delete;
+
+private:
+    DualSimplexSolver& lp_;
+};
+
 /// Adds warm_cost_perturbation (#988) and enable_stall_cost_perturbation
 /// (#991) to the LP's options for one scope, each if asked for.
 class ScopedRootCutCostPerturbation {
@@ -310,16 +324,16 @@ void MipSolver::logRootCutPropagation(bool propagate_base_rows, bool inactive_pr
     }
 }
 
-bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
-                                 LpProblem* certificate_problem, Real cutoff, Real& incumbent,
-                                 std::vector<Real>& best_solution, SolutionPool& solution_pool,
-                                 SlackCutPool& slack_cuts,
-                                 std::span<const SparseRow> restart_cuts) {
+std::optional<MipSolver::CutRoot> MipSolver::runCuttingPlanes(
+    DualSimplexSolver& lp, Int& total_lp_iters, double& total_work, LpProblem* certificate_problem,
+    Real cutoff, Real& incumbent, std::vector<Real>& best_solution, SolutionPool& solution_pool,
+    SlackCutPool& slack_cuts, std::span<const SparseRow> restart_cuts) {
     if (cut_effort_mode_ == CutEffortMode::Off) {
-        return false;
+        return std::nullopt;
     }
     const ScopedRootCutCostPerturbation perturbation(lp, root_cut_cost_perturbation_,
                                                      root_cut_stall_cost_perturbation_);
+    const ScopedQuietLog quiet_log(lp, verbose_);
 
     CutPool pool;
     // HiGHS's mip_pool_soft_limit and mip_pool_age_limit. The first only caps a
@@ -418,11 +432,24 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     };
     auto backOutRound = [&](Index keep_rows, std::span<const BasisStatus> basis,
                             std::span<const RootCutBound> staged_bounds) {
+        setLpTimeLimit(lp, timeLeft());
         const auto restored =
             backOutRootCutRound(lp, keep_rows, basis, certificate_problem, staged_bounds);
+        setLpTimeLimit(lp, -1.0);
+        if (restored.status == Status::TimeLimit) {
+            lp.setBasis(basis);  // the stopped solve may have left another one
+            ++cut_stats_.root_back_outs_timed_out;
+        }
         total_lp_iters += restored.iterations;
         total_work += restored.work_units;
         return restored.status;
+    };
+    // The optimum from before a round whose back-out ran out of time. The
+    // basis of that optimum is in `lp`, and solving it again could take as long
+    // as the root LP did, if the warm check sends it to a cold start (#1212).
+    std::optional<CutRoot> point_before;
+    const auto rootObjective = [&] {
+        return point_before ? point_before->objective : lp.getObjective();
     };
     Int stagnation_rounds = 0;
     double cut_node_work = row_bound_work;
@@ -768,13 +795,12 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
 
         // A re-solve the deadline stops is backed out below like any other
-        // that ends without an optimum. The back-out's own re-solve runs
-        // without a limit on purpose: it restores the previous LP's optimal
-        // basis (zero iterations unless the warm check falls back cold), and
-        // the caller reads the root point from it, which must be optimal
-        // (#240). Correctness over the limit, in that rare cold case.
+        // that ends without an optimum.
         LpResult result{Status::Optimal, lp.getObjective(), 0};
         if (staged_lp_change) {
+            if (round == root_cut_timeout_round_) {
+                time_limit_ = 0.0;
+            }
             setLpTimeLimit(lp, timeLeft());
             result = lp.solve();
             cut_stats_.root_solves_perturbed += lp.getDegeneracyStats().cost_perturbed;
@@ -824,16 +850,18 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         if (result.status != Status::Optimal) {
             clique_table_.truncate(pre_round_cliques);
             // Back the round out. Left in, its rows keep the LP in a state
-            // with no optimal point, and the caller reads the root solution
-            // from it (#240: root rounding took a column far outside its
-            // bounds). The cuts are valid, so a failed solve is numerical,
-            // not a proof of infeasibility; the LP of the previous round is
-            // the safe one to continue from.
+            // with no optimal point, and the root solution must be one (#240:
+            // root rounding took a column far outside its bounds). The cuts
+            // are valid, so a failed solve is numerical or out of time, not a
+            // proof of infeasibility; the LP of the previous round is the safe
+            // one to continue from.
             cut_stats_.root_cut_bound_tightenings_backed_out +=
                 static_cast<Int>(proposed_bounds.size());
             const Status restored =
                 backOutRound(lp.numRows() - cuts_this_round, pre_round_basis, proposed_bounds);
-            if (restored != Status::Optimal) {
+            if (restored == Status::TimeLimit) {
+                point_before = CutRoot{prev_obj, std::move(primals)};
+            } else if (restored != Status::Optimal) {
                 backOutToStart();
             }
             ++cut_stats_.root_rounds_backed_out;
@@ -972,7 +1000,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         const Index rows_before = lp.numRows();
         const auto basis_before = lp.getBasis();
         const Real obj_before = lp.getObjective();
-        const auto primals = lp.getPrimalValues();
+        auto primals = lp.getPrimalValues();
         const std::uint64_t scan_before = pool.scanWork();
         std::vector<Index> carried;
         std::vector<Index> starts;
@@ -1006,6 +1034,9 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         Status status = Status::Optimal;
         if (!carried.empty()) {
             lp.addRows(starts, col_indices, values, lower, upper);
+            if (root_cut_timeout_round_ == kCarriedCutsRound) {
+                time_limit_ = 0.0;
+            }
             setLpTimeLimit(lp, timeLeft());
             const LpResult result = lp.solve();
             cut_stats_.root_solves_perturbed += lp.getDegeneracyStats().cost_perturbed;
@@ -1018,7 +1049,10 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
         if (status != Status::Optimal) {
             // As for a round: the cuts are valid, so this is the LP's failure.
-            if (backOutRound(rows_before, basis_before, {}) != Status::Optimal) {
+            const Status restored = backOutRound(rows_before, basis_before, {});
+            if (restored == Status::TimeLimit) {
+                point_before = CutRoot{obj_before, std::move(primals)};
+            } else if (restored != Status::Optimal) {
                 backOutToStart();
             }
             carried.clear();
@@ -1035,7 +1069,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         if (verbose_) {
             log_.log("Root cuts carried over: %d of %d, obj %.10e -> %.10e%s\n",
                      static_cast<Int>(carried.size()), static_cast<Int>(restart_cuts.size()),
-                     log_obj_sign_ * obj_before, log_obj_sign_ * lp.getObjective(),
+                     log_obj_sign_ * obj_before, log_obj_sign_ * rootObjective(),
                      status != Status::Optimal ? " (backed out)" : "");
         }
     }
@@ -1057,7 +1091,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
 
     if (verbose_ && rounds_done > 0) {
         logRootCutFamilies(total_family_stats, cut_manager, rounds_done, total_cuts, start_obj,
-                           lp.getObjective());
+                           rootObjective());
     }
 
     cut_stats_.root_rounds += rounds_done;
@@ -1069,7 +1103,13 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     }
     root_cut_family_stats_ = total_family_stats;
 
-    return total_cuts > 0 || !retained_bound_undo.empty();
+    if (total_cuts == 0 && retained_bound_undo.empty()) {
+        return std::nullopt;
+    }
+    if (lp.getStatus() == Status::Optimal) {
+        return CutRoot{lp.getObjective(), lp.getPrimalValues()};
+    }
+    return point_before;
 }
 
 }  // namespace mipx

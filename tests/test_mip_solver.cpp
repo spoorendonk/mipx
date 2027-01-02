@@ -12,6 +12,8 @@
 #include "mipx/mip_stats.h"
 #include "mipx/presolve.h"
 #include "perf/slow_root_set_cover.hpp"
+#include "portable_random.h"
+#include "root_cut_timeout.h"
 #include "test_paths.hpp"
 
 #include <algorithm>
@@ -1278,6 +1280,90 @@ TEST_CASE("MipSolver: a zero time limit stops in the root with the columns' boun
     CHECK(result.nodes <= 1);
     CHECK(result.best_bound == 0.0);
     checkSetCoverIncumbent(lp, result.solution);
+}
+
+// Ten rows over 40 binaries, half of each row's weight allowed, and the gains
+// close to the weights: cuts raise the root's bound slowly and never close it.
+static LpProblem buildCorrelatedKnapsacks(bool maximize) {
+    constexpr Index kRows = 10;
+    constexpr Index kCols = 40;
+    std::mt19937 rng(1212);
+    const Real sign = maximize ? 1.0 : -1.0;
+    LpProblem lp;
+    lp.sense = maximize ? Sense::Maximize : Sense::Minimize;
+    lp.num_cols = kCols;
+    lp.num_rows = kRows;
+    lp.obj.assign(kCols, 0.0);
+    lp.col_lower.assign(kCols, 0.0);
+    lp.col_upper.assign(kCols, 1.0);
+    lp.col_type.assign(kCols, VarType::Binary);
+    lp.col_names.resize(kCols);
+    lp.row_names.resize(kRows);
+    lp.row_lower.assign(kRows, -kInf);
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < kRows; ++i) {
+        Real sum = 0.0;
+        for (Index j = 0; j < kCols; ++j) {
+            const Real weight = mipx::test::drawInt(rng, 100, 999);
+            entries.push_back({i, j, weight});
+            lp.obj[j] += sign * weight / kRows;
+            sum += weight;
+        }
+        lp.row_upper.push_back(std::floor(sum / 2.0));
+    }
+    for (Real& gain : lp.obj) {
+        gain += sign * mipx::test::drawInt(rng, 0, 99);
+    }
+    lp.matrix = SparseMatrix(kRows, kCols, std::move(entries));
+    return lp;
+}
+
+// #1212: the time runs out in a root cut round's LP re-solve, so that the round's
+// back-out has none left either. The root keeps the optimum of the round before.
+TEST_CASE("MipSolver: a time limit in a root cut round keeps the bound before it",
+          "[mip][cuts][time_limit]") {
+    const bool maximize = GENERATE(false, true);
+    CAPTURE(maximize);
+    const auto lp = buildCorrelatedKnapsacks(maximize);
+    const Real sign = maximize ? -1.0 : 1.0;
+    const auto solve = [&](MipSolver& solver, Int rounds) {
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setObjectiveIntegralityEnabled(false);  // it rounds the bound
+        solver.setConflictBenchStats(true);
+        if (rounds > 0) {
+            solver.setRootCutLimits({.rounds = rounds});
+        } else {
+            solver.setMaxCutRounds(0);
+        }
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(solver.getConflictStats().root_bound_before_tree.has_value());
+        return result;
+    };
+    Real previous = -kInf;
+    for (const Int round : {0, 1, 2}) {
+        CAPTURE(round);
+        MipSolver full;
+        full.setNodeLimit(1);
+        solve(full, round);
+        REQUIRE(full.getCutStats().root_rounds == round);
+        const Real bound = *full.getConflictStats().root_bound_before_tree;
+        // Each round gains, so the bound says which one it is from.
+        REQUIRE(sign * bound > previous + 1e-3);
+        previous = sign * bound;
+
+        MipSolver stopped;
+        mipx::test::MipSolverRootCutTimeoutAccess::atRound(stopped, round);
+        const auto result = solve(stopped, 10);
+        CHECK(result.status == Status::TimeLimit);
+        CHECK(stopped.getCutStats().root_rounds == round);
+        CHECK(stopped.getCutStats().root_rounds_backed_out == 1);
+        // Solved without a limit, the LP before the round would be Optimal.
+        CHECK(stopped.getCutStats().root_back_outs_timed_out == 1);
+        CHECK_THAT(*stopped.getConflictStats().root_bound_before_tree, WithinAbs(bound, 1e-6));
+        CHECK_THAT(result.best_bound, WithinAbs(bound, 1e-6));
+    }
 }
 
 // #1184: no factor of the barrier fits in one byte, so the root barrier fails

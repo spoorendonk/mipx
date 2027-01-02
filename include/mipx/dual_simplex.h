@@ -924,6 +924,9 @@ public:
     void getColBounds(Index col, Real& lower, Real& upper) const;
     /// Print the log.
     void setVerbose(bool v) { verbose_ = v; }
+    /// With the log off, a solve still prints its progress about every
+    /// `seconds`, so that a long one is not silent. 0, the default: never.
+    void setQuietLogInterval(double seconds) { quiet_log_interval_ = seconds; }
     /// Replace every option; change a copy of getOptions() to set one.
     void setOptions(const DualSimplexOptions& options);
     /// The options in use.
@@ -1697,6 +1700,7 @@ private:
     // False on a singular basis or a passed deadline.
     bool factorizeCurrentBasis(bool source_current = false);
     bool verbose_ = true;
+    double quiet_log_interval_ = 0.0;
     BasisStartStats basis_start_stats_;
 
     // Pricing weights (one per basis position, size num_rows).

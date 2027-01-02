@@ -438,6 +438,7 @@ struct DualSimplexSolver::Pass : DualSimplexSolver::PassBuffers {
     // because the per-iteration bound lambdas are not yet defined.
     bool need_infeasible_rebuild = false;
     Int degenerate_pivot_streak = 0;
+    double last_quiet_log = 0.0;  // seconds into the solve, 0 before the first line
     // The outward mode's stall count (#426), after SoPlex's m_numCycle: one
     // up per degenerate pivot, halved by a non-degenerate one; refactors and
     // retries leave it alone. It goes back to 0 when the perturbation comes
@@ -597,6 +598,8 @@ struct DualSimplexSolver::Pass : DualSimplexSolver::PassBuffers {
     void updateRowsInfeasibility(std::span<const Index> rows);
     void noteShortRows(std::span<const Index> rows);
     Flow beginIteration();
+    void logHeader() const;
+    void logProgress() const;
     void samplePerturbations();
     void chooseLeavingRow();
     Flow choosePrimalEntering();

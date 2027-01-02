@@ -140,6 +140,9 @@ struct MipCutStats {
     bool root_loop_stalled = false;
     /// Root rounds whose LP did not solve to optimality and were removed.
     Int root_rounds_backed_out = 0;
+    /// Of those, the ones without the time to solve the previous LP again: the
+    /// root keeps the optimum that LP had.
+    Int root_back_outs_timed_out = 0;
     /// Slack root cuts taken out of the LP again (#766).
     Int root_cuts_removed = 0;
     /// Of those, the ones a tree node violated and put back.
