@@ -253,9 +253,14 @@ main has the fault too is it main's own: file it, and take another model. This i
 no parallel benchmark, and its times judge nothing.
 
 `thread_smoke_models.csv` has each model's optimum, columns by type, and the nodes
-and wall seconds of one run a mode on a loaded server, on 2026-12-30: a guide to the
-pick, not a timing. Of the pool's 82 solved models, 80 were tried, 31 passed, and the
-26 that took more than one node are listed. They are solved models of the held-out pool (below), whose
+and wall seconds of one run a mode on a loaded server, on 2027-01-02: a guide to the
+pick, not a timing. Of the pool's 82 solved models, 80 were tried on 2026-12-30, 31
+passed, and the 26 that took more than one node were listed. Three of them left on
+2027-01-02, as main no longer solves them in time on 4 threads: beasleyC2,
+mik-250-20-75-2 and mik-250-20-75-3 (#1217: one root restart instead of
+several for the first two, and chance for the third, whose permuted copies main
+solves). A model that a smoke loses in both arms is main's loss: compare its nodes with
+the list's. They are solved models of the held-out pool (below), whose
 `sha256` is in `heldout_register.csv` and whose address is in `heldout_urls.csv`, or
 `https://miplib.zib.de/WebData/instances/NAME.mps.gz` for one that is not there. A
 smoke judges no change, so it does not mark them as read.

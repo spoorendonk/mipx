@@ -102,6 +102,12 @@ turn on.
   location models, 0.764. On the nine of other kinds it is 0.97, and 1.04
   without swath2, with neos1 at 1.46 and neos-3083819-nubu at 1.37. irp, for which
   repeated restarts were kept, restarts once in each of the four orders tried.
+  **On several threads it loses models** (#1217, left to #1218): the tree's LPs
+  leave the root's cuts out there, so what the root gained reaches the tree only
+  through the columns it fixed. On permuted copies, 4 threads, 60 s, solved with
+  one restart against up to ten: 7 and 9 of 12 on three mik models, where only
+  mik-250-20-75-2 loses, and 2 and 7 of 8 on beasleyC2 and p200x1188c. Main of
+  2027-01-02, which restarts once, solves all 20 with `--parallel-root-cuts`.
 - A presolve default belongs where it was measured. `PresolveOptions`' member
   defaults are an LP's under any method; a rule that only one LP method's
   panel or a MIP panel supports goes on in `PresolveOptions::dualSimplex()`,
