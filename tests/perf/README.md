@@ -293,7 +293,7 @@ if another session drew the same set, the rebase conflicts, and the later one
 draws again. If smokes for a change use other models, add the issue to their
 rows by hand.
 
-The register has 617 of the collection's models: the benchmark set, every other
+The register has 620 of the collection's models: the benchmark set, every other
 model that a change was judged on, and the 231 of #949's screen. No issue is
 known to have judged a change on a model without a row; when you use one, add
 its row in name order. #1118 added the missing marks of 35 presolve issues. Where
