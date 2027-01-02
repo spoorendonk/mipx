@@ -812,7 +812,12 @@ std::shared_ptr<const InheritedBounds> boundsForChildren(
 
 namespace {
 
-std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
+/// The caller adds at most `left_added` and `right_added` bound changes. The lists
+/// are most of an open node's memory on some models, so they get no more room than
+/// that: a push_back() onto a full list would double it (#1215).
+std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent, std::size_t left_added,
+                                               std::size_t right_added) {
+    const std::size_t inherited = parent.bound_changes.size();
     BnbNode left;
     left.parent_id = parent.id;
     left.depth = parent.depth + 1;
@@ -821,7 +826,8 @@ std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
     left.basis_rows = parent.basis_rows;
     left.tree_rows = parent.tree_rows;
     left.parent_objective = parent.lp_bound;
-    left.bound_changes = parent.bound_changes;
+    left.bound_changes.reserve(inherited + left_added);
+    left.bound_changes.assign(parent.bound_changes.begin(), parent.bound_changes.end());
     left.inherited_bounds = parent.inherited_bounds;
     left.local_cuts = parent.local_cuts;
 
@@ -834,6 +840,7 @@ std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
     right.tree_rows = std::move(parent.tree_rows);
     right.parent_objective = parent.lp_bound;
     right.bound_changes = std::move(parent.bound_changes);
+    right.bound_changes.reserve(inherited + right_added);
     right.inherited_bounds = std::move(parent.inherited_bounds);
     right.local_cuts = std::move(parent.local_cuts);
 
@@ -843,7 +850,7 @@ std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
 }  // namespace
 
 std::pair<BnbNode, BnbNode> createChildren(BnbNode parent, Index branch_var, Real branch_val) {
-    auto [left, right] = initializeChildren(std::move(parent));
+    auto [left, right] = initializeChildren(std::move(parent), 1, 1);
     left.branch = {branch_var, std::floor(branch_val), true, left.depth};
     right.branch = {branch_var, std::ceil(branch_val), false, right.depth};
     left.branch_value = right.branch_value = branch_val;
@@ -856,7 +863,8 @@ std::vector<BnbNode> createSosChildren(BnbNode parent, std::span<const Index> le
                                        std::span<const Index> right_excluded,
                                        std::span<const Real> lower, std::span<const Real> upper) {
     const Real bound = parent.lp_bound;
-    auto [left, right] = initializeChildren(std::move(parent));
+    auto [left, right] =
+        initializeChildren(std::move(parent), 2 * left_excluded.size(), 2 * right_excluded.size());
     std::vector<BnbNode> children;
     children.reserve(2);
     const auto addSide = [&](BnbNode& child, std::span<const Index> excluded) {

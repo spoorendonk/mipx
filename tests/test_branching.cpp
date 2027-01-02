@@ -84,6 +84,31 @@ TEST_CASE("createChildren accumulates bound changes", "[branching]") {
     REQUIRE(right.bound_changes.size() == 2);
 }
 
+TEST_CASE("Children's bound changes hold no unused room", "[branching]") {
+    BnbNode node;
+    for (Int depth = 1; depth <= 40; ++depth) {
+        auto [left, right] = createChildren(std::move(node), 0, 0.5);
+        CAPTURE(depth);
+        REQUIRE(left.bound_changes.size() == static_cast<std::size_t>(depth));
+        CHECK(left.bound_changes.capacity() == left.bound_changes.size());
+        CHECK(right.bound_changes.capacity() == right.bound_changes.size());
+        // Both the copied list and the moved one become a parent's.
+        node = std::move(depth % 2 == 0 ? left : right);
+    }
+
+    const std::vector<Real> lower(4, 0.0);
+    const std::vector<Real> upper(4, 1.0);
+    const std::vector<Index> left_excluded{2, 3};
+    const std::vector<Index> right_excluded{0};
+    const auto children = createSosChildren(node, left_excluded, right_excluded, lower, upper);
+    REQUIRE(children.size() == 2);
+    CHECK(children[0].bound_changes.size() == node.bound_changes.size() + 4);
+    CHECK(children[1].bound_changes.size() == node.bound_changes.size() + 2);
+    for (const auto& child : children) {
+        CHECK(child.bound_changes.capacity() == child.bound_changes.size());
+    }
+}
+
 TEST_CASE("createChildren propagates local subtree cuts", "[branching]") {
     BnbNode parent;
     Cut local_cut;
