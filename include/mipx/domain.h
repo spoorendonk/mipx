@@ -78,6 +78,15 @@ public:
     /// stack (#242: 2e7 steps in 7 s, 3 GB). Like the objective cap, it only
     /// stops tightening early.
     static constexpr Int kMaxRowRounds = 100;
+    /// A bound derived from a row is dropped when its magnitude is above this,
+    /// as in HiGHS (HighsDomain, |bound| * 1e-14 > feastol 1e-6). Two rows over
+    /// integer columns without a bound on one side can raise each other's
+    /// bounds by a factor a visit, and the passes of a dive's nodes add up:
+    /// they reached 1e306 and infinity, where the node LP has no verdict
+    /// (#1207). Objective bounds need no such limit: the cutoff row's read only
+    /// the sides of the columns that they do not set, so they cannot raise
+    /// each other.
+    static constexpr Real kMaxDerivedBound = 1e8;
 
     /// HiGHS's acceptance of a continuous column's bound derived from a row
     /// (HighsDomain::adjustedUb/adjustedLb, feastol 1e-6, epsilon 1e-9): a

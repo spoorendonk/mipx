@@ -1353,6 +1353,13 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         } else if (a < 0 && !std::isinf(ru) && res_min_finite) {
             new_lb = (ru + row_tol - res_min) / a;
         }
+        // Written so that a NaN is dropped too.
+        if (!(std::abs(new_ub) <= kMaxDerivedBound)) {
+            new_ub = kInf;
+        }
+        if (!(std::abs(new_lb) <= kMaxDerivedBound)) {
+            new_lb = -kInf;
+        }
         if (integral) {
             new_ub = roundedUpper(j, new_ub);
             new_lb = roundedLower(j, new_lb);

@@ -1670,10 +1670,39 @@ TEST_CASE("Domain: propagation stops on a row that tightens for ever", "[domain]
     CHECK(dp.getLower(0) == 0.0);
 }
 
-TEST_CASE("Domain: a bound pushed to infinity is a contradiction", "[domain]") {
-    // x >= y and 1e-200 y >= x over integers, x >= 1 and y free: y >= 1e200,
-    // then x >= 1e200, then y's bound overflows, and [inf, inf] holds no point
-    // (#862). Mirrored, the same for [-inf, -inf].
+TEST_CASE("Domain: rows that raise each other's bounds stop at the largest derived bound",
+          "[domain]") {
+    // x >= 2 y and y >= 2 x, x >= 1: each visit doubles a bound, 1e60 within
+    // one call and infinity within a few (#1207). Mirrored, the same downwards.
+    for (const Real sign : {1.0, -1.0}) {
+        for (const VarType type : {VarType::Integer, VarType::Continuous}) {
+            CAPTURE(sign, type);
+            const Real row_lo = sign > 0 ? 0.0 : -kInf;
+            const Real row_up = sign > 0 ? kInf : 0.0;
+            const Real x_lo = sign > 0 ? 1.0 : -kInf;
+            const Real x_up = sign > 0 ? kInf : -1.0;
+            auto prob = makeProblem(2, 2, {{0, 0, 1.0}, {0, 1, -2.0}, {1, 0, -2.0}, {1, 1, 1.0}},
+                                    {row_lo, row_lo}, {row_up, row_up}, {x_lo, -kInf}, {x_up, kInf},
+                                    {type, type});
+            DomainPropagator dp;
+            dp.load(prob);
+            for (Int call = 0; call < 20; ++call) {
+                CHECK(dp.propagate());
+            }
+            for (const Index col : {0, 1}) {
+                CAPTURE(col);
+                const Real bound = sign > 0 ? dp.getLower(col) : -dp.getUpper(col);
+                CHECK(bound > 1e7);
+                CHECK(bound <= DomainPropagator::kMaxDerivedBound);
+            }
+        }
+    }
+}
+
+TEST_CASE("Domain: a bound derived past the limit is dropped", "[domain]") {
+    // x >= y and 1e-200 y >= x over integers, x >= 1 and y free: y >= 1e200
+    // would take x there too, and y's next bound to infinity (#862). Mirrored,
+    // the same downwards.
     for (const Real sign : {1.0, -1.0}) {
         CAPTURE(sign);
         const Real row_lo = sign > 0 ? 0.0 : -kInf;
@@ -1685,7 +1714,11 @@ TEST_CASE("Domain: a bound pushed to infinity is a contradiction", "[domain]") {
                                 {VarType::Integer, VarType::Integer});
         DomainPropagator dp;
         dp.load(prob);
-        CHECK_FALSE(dp.propagate());
+        CHECK(dp.propagate());
+        CHECK(dp.getLower(0) == x_lo);
+        CHECK(dp.getUpper(0) == x_up);
+        CHECK(dp.getLower(1) == -kInf);
+        CHECK(dp.getUpper(1) == kInf);
     }
 }
 
@@ -1721,28 +1754,28 @@ TEST_CASE("Domain: an overflowed row slack skips nothing", "[domain]") {
     // tighten (#891).
     for (const bool filter : {true, false}) {
         CAPTURE(filter);
-        // x <= 1e308 on [-1e308, 1.5e308], in the row's first visit.
-        const auto one = makeProblem(1, 1, {{0, 0, 1.0}}, {-kInf}, {1e308}, {-1e308}, {1.5e308},
+        // 1e301 x <= 1e308 on [-1e7, 1.5e7], in the row's first visit.
+        const auto one = makeProblem(1, 1, {{0, 0, 1e301}}, {-kInf}, {1e308}, {-1e7}, {1.5e7},
                                      {VarType::Integer});
         DomainPropagator first;
         first.load(one);
         first.setActivityFilter(filter);
         REQUIRE(first.propagate());
-        CHECK(first.getUpper(0) < 1.1e308);
+        CHECK(first.getUpper(0) < 1.1e7);
 
-        // x + y <= 1: the stored minimum overflows, and stays there once x is
-        // fixed at 0, where a fresh sum is finite and bounds y.
+        // 1e301 x + 1e301 y <= 1: the stored minimum overflows, and stays there
+        // once x is fixed at 0, where a fresh sum is finite and bounds y.
         const auto two =
-            makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {-kInf}, {1.0}, {-1.5e308, -1.5e308},
-                        {1e308, 1e308}, {VarType::Integer, VarType::Integer});
+            makeProblem(2, 1, {{0, 0, 1e301}, {0, 1, 1e301}}, {-kInf}, {1.0}, {-1.5e7, -1.5e7},
+                        {1e7, 1e7}, {VarType::Integer, VarType::Integer});
         DomainPropagator stored;
         stored.load(two);
         stored.setActivityFilter(filter);
         REQUIRE(stored.propagate());
-        CHECK(stored.getUpper(1) == 1e308);
+        CHECK(stored.getUpper(1) == 1e7);
         stored.setBound(0, 0.0, 0.0);
         REQUIRE(stored.propagate());
-        CHECK(stored.getUpper(1) < 1e301);  // the tolerance of terms this large
+        CHECK(stored.getUpper(1) < 1.0);
     }
 }
 

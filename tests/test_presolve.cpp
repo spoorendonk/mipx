@@ -8916,7 +8916,8 @@ TEST_CASE("Regression #818: presolve returns on infeasible sweep seeds with inte
     }
 }
 
-TEST_CASE("Regression #862: bounds pushed to infinity are infeasible, not a fixing", "[presolve]") {
+TEST_CASE("Regression #862: rows that push bounds without end fix no column at infinity",
+          "[presolve]") {
     // Seeds 273 and 79 of #603's sweep with every even column integer:
     // enumeration's propagation overflowed an integer column's bounds to
     // [inf, inf] (seed 79: [-inf, -inf]), and fixing the column there made
@@ -8961,8 +8962,10 @@ TEST_CASE("Regression #862: bounds pushed to infinity are infeasible, not a fixi
             CAPTURE(mip_defaults);
             Presolver presolver;
             presolver.setOptions(mip_defaults ? PresolveOptions::mip() : PresolveOptions{});
-            (void)presolver.presolve(*lp);
-            CHECK(presolver.isInfeasible());
+            const LpProblem reduced = presolver.presolve(*lp);
+            // Presolve need not see it since derived bounds stop at 1e8
+            // (#1207), but may not fix a column at infinity.
+            CHECK((presolver.isInfeasible() || std::isfinite(reduced.obj_offset)));
         }
         MipSolver solver;
         solver.setVerbose(false);
